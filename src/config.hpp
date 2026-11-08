@@ -176,17 +176,18 @@ inline constexpr int kUI_TIMER_MS             = 25;
 inline constexpr int kPIXEL_PERFECT_THRESHOLD = 256;
 
 // ---- Zoomed-out rendering ----
-// The GPU only bilinear-samples the image, which skips source pixels once it is
-// drawn at under half size and looks harsh a little before that. Below this
-// on-screen scale (device pixels per image pixel) a properly filtered copy at
-// exactly the on-screen size is shown instead (ui/app.cpp).
-inline constexpr float kZOOM_OUT_PROXY_MAX_SCALE = 0.75f;
-// Skip the copy when it would itself be huge (image far larger than the
-// screen): the GPU path is all that is left for those, and it is what a
-// 16 MP+ texture costs anyway.
-inline constexpr std::int64_t kZOOM_OUT_PROXY_MAX_PIXELS = std::int64_t{16} << 20;
-// Zoom/resize must hold still this long before the filtered copy is rebuilt.
-inline constexpr int kZOOM_OUT_PROXY_DEBOUNCE_MS = 120;
+// Plain texture sampling only reads 2x2 source pixels per screen pixel, which
+// skips detail once the image is drawn at under half size and looks harsh a
+// little before that. Below this on-screen scale (device pixels per image
+// pixel) the GPU first resamples the image with a proper filter to exactly
+// its on-screen size (ui/gpu_image.cpp).
+inline constexpr double kZOOM_OUT_FILTER_MAX_SCALE = 0.75;
+// Skip the filtered copy when it would itself be huge (image far larger than
+// the screen); plain sampling is all that is left for those.
+inline constexpr std::int64_t kZOOM_OUT_FILTER_MAX_PIXELS = std::int64_t{16} << 20;
+// Widest filter footprint, in source pixels along one axis, the resampling
+// shader will walk. Shrinking by more than a quarter of this skips the filter.
+inline constexpr int kGPU_FILTER_MAX_TAPS = 4096;
 
 // ---- Checkerboard transparency grid ----
 // Cell size is in screen pixels and stays fixed as you zoom (so zooming in

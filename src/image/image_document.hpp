@@ -28,8 +28,8 @@ public:
     // Returns (and lazily computes + caches) the RGBA8 buffer for `mode`.
     const colors::RgbaBuffer& view(channel::Mode mode);
 
-    // Same buffer, shared: lets a background job keep reading the pixels while
-    // the UI moves on to another image. Buffers are immutable once created.
+    // Same buffer, shared: lets the display keep reading the pixels while the
+    // UI moves on to another image. Buffers are immutable once created.
     [[nodiscard]] std::shared_ptr<const colors::RgbaBuffer> view_shared(channel::Mode mode);
 
 private:

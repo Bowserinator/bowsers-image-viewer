@@ -1,0 +1,113 @@
+app-id: io.github.Bowserinator.BowsersImageViewer
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: bowsers_image_viewer
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=host:ro
+
+cleanup:
+  - /include
+  - /lib/cmake
+  - /lib/pkgconfig
+
+build-options:
+  no-debuginfo: true
+  append-path: /usr/lib/sdk/rust-stable/bin
+  build-args:
+    - --share=network
+  env:
+    CARGO_HOME: /run/build/bowsers_image_viewer/cargo
+
+modules:
+  - name: libexif
+    buildsystem: simple
+    build-commands:
+      - autoreconf -fiv
+      - ./configure --prefix=/app --disable-static --disable-docs --disable-nls
+      - make -j${FLATPAK_BUILDER_N_JOBS}
+      - make install
+    sources:
+      - type: git
+        url: https://github.com/libexif/libexif.git
+        tag: libexif-0_6_24-release
+
+  - name: libavif
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_SHARED_LIBS=ON
+      - -DAVIF_CODEC_DAV1D=SYSTEM
+      - -DAVIF_LIBYUV=OFF
+      - -DAVIF_LIBSHARPYUV=OFF
+      - -DAVIF_BUILD_APPS=OFF
+      - -DAVIF_BUILD_TESTS=OFF
+    sources:
+      - type: git
+        url: https://github.com/AOMediaCodec/libavif.git
+        tag: v1.1.1
+
+  - name: libjxl
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_TESTING=OFF
+      - -DJPEGXL_ENABLE_TOOLS=OFF
+      - -DJPEGXL_ENABLE_BENCHMARK=OFF
+      - -DJPEGXL_ENABLE_EXAMPLES=OFF
+      - -DJPEGXL_ENABLE_MANPAGES=OFF
+      - -DJPEGXL_ENABLE_DOXYGEN=OFF
+      - -DJPEGXL_ENABLE_PLUGINS=OFF
+      - -DJPEGXL_ENABLE_JNI=OFF
+      - -DJPEGXL_ENABLE_SJPEG=OFF
+      - -DJPEGXL_ENABLE_OPENEXR=OFF
+      - -DJPEGXL_ENABLE_JPEGLI=OFF
+      - -DJPEGXL_FORCE_SYSTEM_BROTLI=ON
+    sources:
+      - type: git
+        url: https://github.com/libjxl/libjxl.git
+        tag: v0.11.1
+
+  - name: ffmpeg
+    config-opts:
+      - --enable-shared
+      - --disable-static
+      - --disable-doc
+      - --disable-programs
+      - --disable-debug
+      - --disable-autodetect
+      - --enable-pic
+      - --enable-libdav1d
+      - --enable-zlib
+      - --enable-bzlib
+      - --enable-iconv
+    sources:
+      - type: git
+        url: https://github.com/FFmpeg/FFmpeg.git
+        tag: n7.1.1
+
+  - name: bowsers_image_viewer
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBIV_APP_ID=io.github.Bowserinator.BowsersImageViewer
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - build
+          - build-win
+          - build-msvc
+          - build-appimage
+          - build-flatpak
+          - build-package
+          - dist

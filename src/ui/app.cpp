@@ -151,7 +151,23 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     m_thumbstrip_height_min = metrics.get_thumbstrip_height_min();
     m_thumbstrip_height_max = metrics.get_thumbstrip_height_max();
 
-    m_video = std::make_unique<VideoController>(m_window);
+    m_video = std::make_unique<VideoController>(m_window, [this](std::shared_ptr<const colors::RgbaBuffer> frame) {
+        if (m_gpu->usable())
+            m_gpu->set_source(std::move(frame));
+        else
+            m_window->set_current_image(to_slint_image(*frame));
+    });
+
+    GpuImageView::Hooks gpu_hooks;
+    gpu_hooks.inputs       = [this] { return current_view_inputs(); };
+    gpu_hooks.show_image   = [this](slint::Image image) { m_window->set_current_image(std::move(image)); };
+    gpu_hooks.show_tiled   = [this](slint::Image image) { m_window->set_tiled_image(std::move(image)); };
+    gpu_hooks.availability = [this](bool available) { m_window->set_gpu_view_available(available); };
+    gpu_hooks.rejected     = [this](std::shared_ptr<const colors::RgbaBuffer> pixels) {
+        if (pixels && (!m_window->get_video_active() || m_video->animation_playing()))
+            m_window->set_current_image(to_slint_image(*pixels));
+    };
+    m_gpu = std::make_unique<GpuImageView>(m_window->window(), std::move(gpu_hooks));
     m_store = std::make_unique<SQLiteStore>(default_store_path());
     if (m_store->was_recovered()) {
         // Non-blocking OS notification rather than a modal: this shouldn't
@@ -605,19 +621,9 @@ void AppController::set_bg_color_mode(BgColorMode mode) {
         return;
     m_bg_color_mode = mode;
     m_window->set_bg_color_mode(mode);
-    if (mode == BgColorMode::Checkerboard && m_has_transparency && m_doc) {
-        float zoom_frac = m_window->get_zoom_percent() / 100.0f;
-        const float iw = static_cast<float>(m_doc->width());
-        const float ih = static_cast<float>(m_doc->height());
-        if (m_window->get_fit_mode()) {
-            const float vw = m_window->get_viewport_w();
-            const float vh = m_window->get_viewport_h();
-            if (vw > 0.0f && vh > 0.0f)
-                zoom_frac = std::min(vw / iw, vh / ih);
-        }
-        const int dw = std::max(1, static_cast<int>(std::lround(iw * zoom_frac)));
-        const int dh = std::max(1, static_cast<int>(std::lround(ih * zoom_frac)));
-        update_checkerboard(dw, dh);
+    const auto area = checker_area();
+    if (mode == BgColorMode::Checkerboard && m_has_transparency && area) {
+        update_checkerboard(area->first, area->second);
     } else {
         m_window->set_checkerboard_image(slint::Image());
         m_last_checker_cell = 0;
@@ -1080,37 +1086,13 @@ void AppController::pump_async_results() {
         insert_thumb(res.index, res.pixels ? to_slint_image(std::move(*res.pixels)) : slint::Image());
     }
 
-    for (auto& res : m_loader.take_resize_results()) {
-        // Only the newest request is wanted; a failed resample just leaves the full-size image showing.
-        // (Never over a playing video/animation: that frame is the video controller's to paint.)
-        if (res.seq != m_resize_seq || !res.pixels || !m_display_src || m_window->get_video_active())
-            continue;
-        m_proxy_w     = res.pixels->width;
-        m_proxy_h     = res.pixels->height;
-        m_proxy_shown = true;
-        m_window->set_current_image(to_slint_image(*res.pixels));
-    }
-
     sync_thumb_window();
-    update_display_proxy();
 
     // Zoom / fit / viewport can change entirely in Slint; rebuild the
-    // checkerboard when the on-screen image size actually changes.
-    if (m_has_transparency && m_doc) {
-        const int iw = m_doc->width();
-        const int ih = m_doc->height();
-        if (iw > 0 && ih > 0) {
-            float zoom_frac = m_window->get_zoom_percent() / 100.0f;
-            if (m_window->get_fit_mode()) {
-                const float vw = m_window->get_viewport_w();
-                const float vh = m_window->get_viewport_h();
-                if (vw > 0.0f && vh > 0.0f)
-                    zoom_frac = std::min(vw / static_cast<float>(iw), vh / static_cast<float>(ih));
-            }
-            const int dw = std::max(1, static_cast<int>(std::lround(static_cast<float>(iw) * zoom_frac)));
-            const int dh = std::max(1, static_cast<int>(std::lround(static_cast<float>(ih) * zoom_frac)));
-            update_checkerboard(dw, dh);
-        }
+    // checkerboard when the area it covers actually changes.
+    if (m_has_transparency) {
+        if (const auto area = checker_area())
+            update_checkerboard(area->first, area->second);
     }
 }
 
@@ -1409,11 +1391,55 @@ std::shared_ptr<const colors::RgbaBuffer> AppController::current_view_pixels() {
 void AppController::show_document_pixels() {
     if (!m_doc)
         return;
-    m_display_src = current_view_pixels();
-    m_full_image  = to_slint_image(*m_display_src);
-    reset_display_proxy();
-    m_proxy_immediate = true;  // a new picture: get the filtered copy going right away
-    m_window->set_current_image(m_full_image);
+    auto pixels = current_view_pixels();
+    if (m_gpu->usable())
+        m_gpu->set_source(std::move(pixels));
+    else
+        m_window->set_current_image(to_slint_image(*pixels));
+}
+
+view::ViewInputs AppController::current_view_inputs() const {
+    view::ViewInputs in;
+    // A playing video owns the picture; animations are drawn like stills.
+    if (m_window->get_video_active() && !m_video->animation_playing())
+        return in;
+    in.image_w     = m_window->get_image_width();
+    in.image_h     = m_window->get_image_height();
+    in.view_w      = m_window->get_viewport_w();
+    in.view_h      = m_window->get_viewport_h();
+    in.pixel_ratio = m_window->window().scale_factor();
+    in.fit         = m_window->get_fit_mode();
+    in.zoom        = m_window->get_zoom_percent() / 100.0;
+    in.pan_x       = m_window->get_vp_x();
+    in.pan_y       = m_window->get_vp_y();
+    in.rotation    = m_window->get_rotation();
+    in.flip_h      = m_window->get_flip_h();
+    in.flip_v      = m_window->get_flip_v();
+    in.nearest     = m_window->get_pixelated_view();
+    in.grid        = m_window->get_pixel_grid_view();
+    in.tiled       = m_window->get_tile_image() && !m_window->get_video_active();
+    return in;
+}
+
+std::optional<std::pair<int, int>> AppController::checker_area() const {
+    if (!m_doc)
+        return std::nullopt;
+    const float vw = m_window->get_viewport_w();
+    const float vh = m_window->get_viewport_h();
+    if (m_window->get_tile_image()) {
+        if (vw <= 0.0f || vh <= 0.0f)
+            return std::nullopt;
+        return std::pair{static_cast<int>(std::ceil(vw)), static_cast<int>(std::ceil(vh))};
+    }
+    const int iw = m_doc->width();
+    const int ih = m_doc->height();
+    if (iw <= 0 || ih <= 0)
+        return std::nullopt;
+    float zoom_frac = m_window->get_zoom_percent() / 100.0f;
+    if (m_window->get_fit_mode() && vw > 0.0f && vh > 0.0f)
+        zoom_frac = std::min(vw / static_cast<float>(iw), vh / static_cast<float>(ih));
+    return std::pair{std::max(1, static_cast<int>(std::lround(static_cast<float>(iw) * zoom_frac))),
+        std::max(1, static_cast<int>(std::lround(static_cast<float>(ih) * zoom_frac)))};
 }
 
 void AppController::update_histogram_overlay() {
@@ -1434,107 +1460,7 @@ void AppController::update_histogram_overlay() {
 }
 
 void AppController::drop_display_pixels() {
-    m_display_src.reset();
-    m_full_image = slint::Image();
-    reset_display_proxy();
-}
-
-void AppController::reset_display_proxy() {
-    m_loader.cancel_resize();
-    m_resize_seq      = 0;
-    m_proxy_shown     = false;
-    m_proxy_w         = 0;
-    m_proxy_h         = 0;
-    m_want_w          = 0;
-    m_want_h          = 0;
-    m_req_w           = 0;
-    m_req_h           = 0;
-    m_proxy_immediate = false;
-}
-
-// Puts the full-size image back on screen and forgets any pending filtered copy.
-void AppController::show_full_res_image() {
-    if (m_resize_seq != 0) {
-        m_loader.cancel_resize();
-        m_resize_seq = 0;
-    }
-    m_req_w = 0;
-    m_req_h = 0;
-    if (m_proxy_shown) {
-        m_proxy_shown = false;
-        m_proxy_w     = 0;
-        m_proxy_h     = 0;
-        m_window->set_current_image(m_full_image);
-    }
-}
-
-// Slint draws the image with bilinear sampling, which reads only 2x2 source
-// pixels per screen pixel: fine down to about half size, but past that it skips
-// detail and shimmers, and text-heavy images fall apart well before that. So
-// while the image is drawn noticeably smaller than it is, hand Slint a copy
-// already filtered (Catmull-Rom, on a worker thread) to the on-screen size in
-// device pixels, which it then draws roughly 1:1. Zoom and window changes are
-// debounced; the full-size image stays up until the copy is ready, and comes
-// straight back if the view grows past the copy's resolution.
-void AppController::update_display_proxy() {
-    // Only for a still we hold pixels for: a video / animation frame is owned by
-    // the video controller, which repaints it itself.
-    if (!m_doc || !m_display_src || m_window->get_video_active())
-        return;
-
-    const int iw = m_doc->width();
-    const int ih = m_doc->height();
-    if (iw <= 0 || ih <= 0)
-        return;
-
-    // Same scale Slint uses (fit: contain-in-viewport; otherwise the zoom), in logical px...
-    float scale = 0.0f;
-    if (m_window->get_fit_mode()) {
-        const float vw = m_window->get_viewport_w();
-        const float vh = m_window->get_viewport_h();
-        if (vw <= 0.0f || vh <= 0.0f)
-            return;
-        scale = std::min(vw / static_cast<float>(iw), vh / static_cast<float>(ih));
-    } else {
-        scale = m_window->get_zoom_percent() / 100.0f;
-    }
-    // ... then in device pixels, which is what the GPU actually samples to.
-    float dpr = m_window->window().scale_factor();
-    if (!(dpr > 0.0f))
-        dpr = 1.0f;
-    scale *= dpr;
-
-    const int tw = std::max(1, static_cast<int>(std::lround(static_cast<float>(iw) * scale)));
-    const int th = std::max(1, static_cast<int>(std::lround(static_cast<float>(ih) * scale)));
-    const bool wanted = scale > 0.0f && scale < kZOOM_OUT_PROXY_MAX_SCALE && (tw < iw || th < ih) &&
-                        static_cast<std::int64_t>(tw) * th <= kZOOM_OUT_PROXY_MAX_PIXELS;
-    if (!wanted) {
-        show_full_res_image();
-        m_want_w = 0;
-        m_want_h = 0;
-        return;
-    }
-
-    // A copy smaller than what is now drawn would be enlarged and look soft:
-    // the full-size image is better until a fresh copy arrives.
-    if (m_proxy_shown && static_cast<float>(std::max(m_proxy_w, m_proxy_h)) < 0.98f * static_cast<float>(std::max(tw, th)))
-        show_full_res_image();
-
-    const auto now = std::chrono::steady_clock::now();
-    if (tw != m_want_w || th != m_want_h) {
-        m_want_w     = tw;
-        m_want_h     = th;
-        m_want_since = now;
-    }
-    if (tw == m_req_w && th == m_req_h)
-        return;  // already asked for (or showing) this size
-    if (!m_proxy_immediate && now - m_want_since < std::chrono::milliseconds(kZOOM_OUT_PROXY_DEBOUNCE_MS))
-        return;
-
-    m_proxy_immediate = false;
-    m_req_w           = tw;
-    m_req_h           = th;
-    m_resize_seq      = m_loader.request_resize(m_display_src, tw, th);
+    m_gpu->set_source(nullptr);
 }
 
 void AppController::update_checkerboard(int displayed_w, int displayed_h) {

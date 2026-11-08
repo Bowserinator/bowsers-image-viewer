@@ -10,6 +10,7 @@
 //
 // Builds as a no-op stub when BIV_ENABLE_VIDEO is not defined.
 
+#include <functional>
 #include <memory>
 
 #include "app.h"  // generated from ui/app.slint
@@ -20,7 +21,11 @@ namespace biv {
 
 class VideoController {
 public:
-    explicit VideoController(slint::ComponentHandle<AppWindow> window);
+    // Receives each frame of a playing animated GIF/WebP. Without one the
+    // frames are put straight into the window.
+    using FrameSink = std::function<void(std::shared_ptr<const colors::RgbaBuffer>)>;
+
+    explicit VideoController(slint::ComponentHandle<AppWindow> window, FrameSink animation_sink = {});
     ~VideoController();
 
     VideoController(const VideoController&)            = delete;
@@ -32,6 +37,8 @@ public:
     void start(const ImageSource& src);
     void stop();
     [[nodiscard]] bool active() const;
+    // True while an animated GIF/WebP (not a video) is playing.
+    [[nodiscard]] bool animation_playing() const;
 
     void toggle_pause();
     void step(int direction);              // -1 / +1 frame (pauses)

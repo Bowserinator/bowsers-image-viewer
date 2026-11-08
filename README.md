@@ -31,6 +31,8 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - Pixel-perfect (nearest-neighbor) rendering automatically for any image
   under 64×64 in either dimension; smooth/interpolated otherwise.
     - Toggle between interpolated & pixel-perfect rendering (with optional pixel grid).
+- GPU resampling: zoomed-out images are Catmull-Rom filtered on the GPU.
+- Tile image: repeat the image endlessly in every direction (useful for tiling textures).
 
 ## Keyboard Shortcuts
 
@@ -101,6 +103,15 @@ or directly with CMake:
 cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build -j
 ./build/bowsers_image_viewer path/to/image.png
+```
+
+## Packaging
+
+The scripts write their output to `dist/`.
+
+```sh
+scripts/build_flatpak.sh     # Flatpak bundle; add --install to install it
+scripts/build_packages.sh    # .deb and .rpm; pass `deb` or `rpm` for just one
 ```
 
 ## CLI

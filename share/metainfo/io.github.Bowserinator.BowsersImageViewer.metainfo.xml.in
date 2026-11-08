@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.Bowserinator.BowsersImageViewer</id>
+  <name>Bowsers Image Viewer</name>
+  <summary>View and analyze images</summary>
+  <developer id="io.github.bowserinator">
+    <name>Bowserinator</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>WTFPL</project_license>
+  <description>
+    <p>
+      A fast image and video viewer with tabs, thumbnail navigation across
+      folders and archives, and tools for inspecting image data.
+    </p>
+    <ul>
+      <li>Opens JPEG, PNG, WebP, AVIF, JPEG XL, SVG, animated GIF and video files</li>
+      <li>Browses folders and ZIP/RAR/CBZ/CBR archives with a thumbnail strip</li>
+      <li>Channel, luminance and saturation views with a histogram</li>
+      <li>Metadata panel, rotate and flip, quick copy to the clipboard</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">@BIV_APP_ID@.desktop</launchable>
+  <url type="homepage">https://github.com/Bowserinator/bowsers-image-viewer</url>
+  <url type="bugtracker">https://github.com/Bowserinator/bowsers-image-viewer/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/Bowserinator/bowsers-image-viewer/master/screenshots/screenshot.png</image>
+      <caption>Browsing a folder with the thumbnail strip and sidebar</caption>
+    </screenshot>
+  </screenshots>
+  <provides>
+    <binary>bowsers_image_viewer</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+</component>

@@ -13,7 +13,6 @@ component ToolbarIconButton inherits Rectangle {
     in property <string> tooltip-text: "";
     // Anchor the tooltip to the button's right edge (for buttons at the window's right edge).
     in property <bool> tooltip-align-end: false;
-    in property <bool> left-align: false;
     callback clicked();
     accessible-role: button;
     accessible-label: root.tooltip-text;
@@ -35,8 +34,8 @@ component ToolbarIconButton inherits Rectangle {
         VerticalLayout {
             alignment: center;
             HorizontalLayout {
-                alignment: root.left-align ? start : center;
-                spacing: Metrics.spacing-xs;
+                alignment: center;
+                spacing: root.has-icon ? Metrics.spacing-xs : 0;
                 opacity: root.enabled ? 1.0 : 0.4;
 
                 Image {
@@ -69,6 +68,8 @@ export component Toolbar inherits Rectangle {
     in property <bool> dark-mode: true;
     in property <BgColorMode> bg-color-mode: BgColorMode.black;
     in property <InterpolationMode> interpolation-mode: InterpolationMode.regular;
+    in property <bool> tile-image: false;
+    in property <bool> tile-enabled: true;
 
     // Tooltip texts: override from the parent, or translate via @tr().
     in property <string> open-tooltip: @tr("Open image (Ctrl+O)");
@@ -81,6 +82,7 @@ export component Toolbar inherits Rectangle {
     in property <string> bg-color-tooltip: root.bg-color-mode == BgColorMode.black ? @tr("Background: black")
                                           : root.bg-color-mode == BgColorMode.white ? @tr("Background: white")
                                           : @tr("Background: checkerboard");
+    in property <string> tile-tooltip: root.tile-image ? @tr("Stop tiling image") : @tr("Tile image");
     in property <string> interpolation-tooltip: root.interpolation-mode == InterpolationMode.regular ? @tr("Interpolation: regular")
                                                 : root.interpolation-mode == InterpolationMode.pixel-perfect ? @tr("Interpolation: pixel-perfect")
                                                 : @tr("Interpolation: pixel-perfect + grid");
@@ -94,6 +96,7 @@ export component Toolbar inherits Rectangle {
     callback dark-mode-toggled();
     callback bg-color-changed();
     callback interpolation-changed();
+    callback tile-clicked();
 
     height: Metrics.toolbar-height;
     background: Palette.bg-panel;
@@ -114,12 +117,10 @@ export component Toolbar inherits Rectangle {
         open-btn := ToolbarIconButton {
             width: 44px;
             tooltip-text: root.open-tooltip;
-            left-align: true;
             Text {
                 text: "Open";
                 color: Palette.fg-primary;
                 font-size: Metrics.font-size-sm;
-                horizontal-alignment: left;
                 vertical-alignment: center;
             }
         }
@@ -129,6 +130,17 @@ export component Toolbar inherits Rectangle {
         HorizontalLayout {
             spacing: Metrics.spacing-xs;
             vertical-stretch: 0;
+
+            ToolbarIconButton {
+                tooltip-text: root.tile-tooltip;
+                tooltip-align-end: true;
+                has-icon: true;
+                icon: Icons.unfold-open;
+                enabled: root.tile-enabled;
+                active: root.tile-image;
+                icon-color: Palette.fg-muted;
+                clicked => { root.tile-clicked(); }
+            }
 
             ToolbarIconButton {
                 tooltip-text: root.filter-favorites-tooltip;

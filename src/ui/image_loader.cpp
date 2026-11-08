@@ -7,7 +7,6 @@
 
 #include "config.hpp"
 #include "image/decode.hpp"
-#include "image/resize.hpp"
 #include "image/thumbnail.hpp"
 
 namespace biv {
@@ -24,8 +23,7 @@ std::size_t thumb_worker_count() {
 }  // namespace
 
 ImageLoader::ImageLoader()
-    : m_main_worker([this](std::stop_token st) { main_loop(st); }),
-      m_resize_worker([this](std::stop_token st) { resize_loop(st); }) {
+    : m_main_worker([this](std::stop_token st) { main_loop(st); }) {
     const auto n = thumb_worker_count();
     m_thumb_workers.reserve(n);
     for (std::size_t i = 0; i < n; ++i)
@@ -36,12 +34,10 @@ ImageLoader::~ImageLoader() {
     m_main_worker.request_stop();
     for (auto& w : m_thumb_workers)
         w.request_stop();
-    m_resize_worker.request_stop();
     // Take the lock so a worker between its predicate check and wait() can't miss the wake-up.
     { std::lock_guard lk(m_mutex); }
     m_main_cv.notify_all();
     m_thumb_cv.notify_all();
-    m_resize_cv.notify_all();
 }
 
 std::uint64_t ImageLoader::request_main(
@@ -88,23 +84,9 @@ void ImageLoader::set_thumb_window(std::size_t first, std::size_t last) {
     });
 }
 
-std::uint64_t ImageLoader::request_resize(std::shared_ptr<const colors::RgbaBuffer> source, int width, int height) {
-    std::lock_guard lk(m_mutex);
-    const auto seq  = ++m_last_resize_seq;
-    m_resize_request = ResizeRequest{seq, std::move(source), width, height};
-    m_resize_cv.notify_one();
-    return seq;
-}
-
-void ImageLoader::cancel_resize() {
-    std::lock_guard lk(m_mutex);
-    m_resize_request.reset();
-}
-
 void ImageLoader::clear() {
     std::lock_guard lk(m_mutex);
     m_main_request.reset();
-    m_resize_request.reset();
     m_thumb_jobs.clear();
     m_pending_thumbs.clear();
     m_thumb_win_lo = 0;
@@ -128,16 +110,6 @@ std::vector<ThumbResult> ImageLoader::take_thumb_results() {
     for (auto& r : m_thumb_done)
         out.push_back(std::move(r));
     m_thumb_done.clear();
-    return out;
-}
-
-std::vector<ResizeResult> ImageLoader::take_resize_results() {
-    std::lock_guard lk(m_mutex);
-    std::vector<ResizeResult> out;
-    out.reserve(m_resize_done.size());
-    for (auto& r : m_resize_done)
-        out.push_back(std::move(r));
-    m_resize_done.clear();
     return out;
 }
 
@@ -216,34 +188,6 @@ void ImageLoader::thumb_loop(std::stop_token stop) {
         std::lock_guard lk(m_mutex);
         m_pending_thumbs.erase(job->index);
         m_thumb_done.push_back(std::move(out));
-    }
-}
-
-void ImageLoader::resize_loop(std::stop_token stop) {
-    while (!stop.stop_requested()) {
-        std::optional<ResizeRequest> req;
-        {
-            std::unique_lock lk(m_mutex);
-            m_resize_cv.wait(lk, [&] { return stop.stop_requested() || m_resize_request.has_value(); });
-            if (stop.stop_requested())
-                break;
-            req = std::move(m_resize_request);
-            m_resize_request.reset();
-        }
-        if (!req)
-            continue;
-
-        ResizeResult out;
-        out.seq = req->seq;
-        try {
-            out.pixels = channel::resize_rgba_sharp(*req->source, req->width, req->height);
-        } catch (const std::exception& e) {
-            butil::log.error("Display resize to {}x{} threw: {}", req->width, req->height, e.what());
-        }
-        req.reset();  // drop our share of the source pixels before publishing
-
-        std::lock_guard lk(m_mutex);
-        m_resize_done.push_back(std::move(out));
     }
 }
 

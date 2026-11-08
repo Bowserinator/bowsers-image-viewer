@@ -18,6 +18,7 @@
 #include "filesystem/directory_model.hpp"
 #include "image/image_document.hpp"
 #include "ui/folder_model.hpp"
+#include "ui/gpu_image.hpp"
 #include "ui/image_loader.hpp"
 #include "ui/video_controller.hpp"
 
@@ -88,15 +89,12 @@ private:
     void sync_thumb_window();
     void update_checkerboard(int displayed_w, int displayed_h);
 
-    // Zoomed-out rendering. The GPU only bilinear-samples, which aliases badly
-    // once the image is drawn much smaller than it is; while zoomed out we show
-    // a properly filtered copy at exactly the on-screen size instead.
     void show_document_pixels();  // channel/heatmap view of m_doc -> viewport
     void update_histogram_overlay();  // pushes histogram chart data to the viewport overlay
     void drop_display_pixels();
-    void reset_display_proxy();
-    void show_full_res_image();
-    void update_display_proxy();  // UI-thread poll, fired from pump_async_results()
+    [[nodiscard]] view::ViewInputs current_view_inputs() const;
+    // Logical size of the area the transparency checkerboard has to cover.
+    [[nodiscard]] std::optional<std::pair<int, int>> checker_area() const;
     [[nodiscard]] std::shared_ptr<const colors::RgbaBuffer> current_view_pixels();
 
     void apply_persisted_state();
@@ -128,6 +126,7 @@ private:
 
     slint::ComponentHandle<AppWindow> m_window;
     std::unique_ptr<VideoController> m_video;  // videos + animated GIFs/WebPs
+    std::unique_ptr<GpuImageView> m_gpu;       // shows the open still image or animation
     std::optional<DirectoryModel> m_dir;
     std::optional<ImageDocument> m_doc;
     channel::Mode m_channel_mode = channel::Mode::RGB;
@@ -177,20 +176,6 @@ private:
     std::vector<std::optional<slint::Image>> m_thumb_cache;
     std::list<std::size_t> m_thumb_lru;
     std::unordered_map<std::size_t, std::list<std::size_t>::iterator> m_thumb_lru_pos;
-
-    // Zoomed-out rendering state (all UI-thread only).
-    std::shared_ptr<const colors::RgbaBuffer> m_display_src;  // pixels behind m_full_image
-    slint::Image m_full_image;                                // full-size image, kept to swap back to
-    bool m_proxy_shown = false;                               // filtered copy on screen instead of it
-    int m_proxy_w      = 0;                                   // ... and its size
-    int m_proxy_h      = 0;
-    int m_want_w       = 0;  // on-screen size seen on the last tick
-    int m_want_h       = 0;
-    std::chrono::steady_clock::time_point m_want_since;
-    int m_req_w                = 0;  // size of the last request (0 = none outstanding)
-    int m_req_h                = 0;
-    std::uint64_t m_resize_seq = 0;  // the only resize result still wanted (0 = none)
-    bool m_proxy_immediate     = false;  // first request for a new image skips the debounce
 
     // Checkerboard transparency grid state.
     bool m_has_transparency = false;

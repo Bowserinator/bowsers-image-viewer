@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "config.hpp"
@@ -99,7 +100,13 @@ int main(int argc, char** argv) {
     // to a generic icon. Must match the desktop entry's basename
     // (share/applications/bowsers_image_viewer.desktop) and be set before
     // the window is shown.
-    slint::set_xdg_app_id(biv::kAPP_ID);
+    std::string_view app_id = biv::kAPP_ID;
+#ifdef __linux__
+    // A Flatpak names its desktop entry after the Flatpak id instead.
+    if (const char* flatpak_id = std::getenv("FLATPAK_ID"); flatpak_id && *flatpak_id)
+        app_id = flatpak_id;
+#endif
+    slint::set_xdg_app_id(app_id);
 
     auto window = AppWindow::create();
     // Same default as ui/theme.slint's Metrics.window-width-default/-height-default

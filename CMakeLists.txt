@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.24)
 project(bowsers_image_viewer LANGUAGES CXX)
 
 # The Windows cross toolchain is selected with -DCMAKE_TOOLCHAIN_FILE=... at
@@ -8,6 +8,10 @@ option(BIV_ENABLE_LINUX_DESKTOP_INTEGRATION "Install a Linux desktop entry and i
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
 
 # sqlite3.c (vendored below) is C, not C++.
 enable_language(C)
@@ -37,6 +41,12 @@ find_package(Threads REQUIRED)
 
 set(SLINT_CARGO_RELEASE_PROFILE ON CACHE BOOL "Force Slint Cargo release profile" FORCE)
 
+set(SLINT_FEATURE_INTERPRETER OFF CACHE BOOL "" FORCE)
+set(SLINT_FEATURE_LIVE_PREVIEW OFF CACHE BOOL "" FORCE)
+set(SLINT_FEATURE_RENDERER_FEMTOVG ON CACHE BOOL "" FORCE)
+set(SLINT_FEATURE_RENDERER_SOFTWARE OFF CACHE BOOL "" FORCE)
+set(SLINT_FEATURE_RENDERER_SKIA OFF CACHE BOOL "" FORCE)
+
 # Slint C++ API. Pin an exact tag so pixel-rendering behavior (nearest vs
 # smooth) stays consistent across builds; bump deliberately.
 FetchContent_Declare(
@@ -46,13 +56,17 @@ FetchContent_Declare(
     SOURCE_SUBDIR  api/cpp
 )
 
-set(SLINT_FEATURE_INTERPRETER OFF CACHE BOOL "" FORCE)
-set(SLINT_FEATURE_LIVE_PREVIEW OFF CACHE BOOL "" FORCE)
-set(SLINT_FEATURE_RENDERER_SKIA OFF CACHE BOOL "" FORCE)
-
 FetchContent_MakeAvailable(Slint)
 
-# stb_image: vendored single header, fetched at configure time.
+# jemalloc only speeds up the build-time .slint compiler, and its C build is
+# fragile on newer toolchains.
+if(TARGET slint-compiler)
+    get_target_property(slint_compiler_features slint-compiler CORROSION_FEATURES)
+    list(REMOVE_ITEM slint_compiler_features jemalloc)
+    set_property(TARGET slint-compiler PROPERTY CORROSION_FEATURES ${slint_compiler_features})
+endif()
+
+# stb_image: single header fetched at configure time.
 FetchContent_Declare(
     stb
     GIT_REPOSITORY https://github.com/nothings/stb.git
@@ -167,6 +181,8 @@ add_executable(bowsers_image_viewer
     src/ui/app.cpp
     src/ui/folder_model.cpp
     src/ui/image_loader.cpp
+    src/ui/gl_api.cpp
+    src/ui/gpu_image.cpp
     src/ui/video_controller.cpp   # compiles to a no-op stub when BIV_ENABLE_VIDEO=OFF
     src/platform/windows_file_association.cpp
     src/platform/windows_console.cpp
@@ -178,6 +194,7 @@ add_executable(bowsers_image_viewer
     src/image/thumbnail.cpp
     src/image/box_downscaler.cpp
     src/image/resize.cpp
+    third_party/stb/stb_image_resize2.h
     src/filesystem/directory_model.cpp
     src/filesystem/archive_source.cpp
     src/util/store_sqlite.cpp
@@ -197,10 +214,18 @@ target_include_directories(bowsers_image_viewer PRIVATE
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/third_party/portable-file-dialogs
+    ${CMAKE_SOURCE_DIR}/third_party
     ${stb_SOURCE_DIR}
 )
 
-target_link_libraries(bowsers_image_viewer PRIVATE Slint::Slint Threads::Threads clip sqlite3)
+target_link_libraries(bowsers_image_viewer PRIVATE Slint::Slint Threads::Threads clip sqlite3 ${CMAKE_DL_LIBS})
+
+# A static Slint does not bring along the system libraries its dependencies use.
+if(UNIX AND NOT APPLE AND NOT BUILD_SHARED_LIBS)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
+    target_link_libraries(bowsers_image_viewer PRIVATE PkgConfig::FONTCONFIG)
+endif()
 
 if(WIN32)
     target_sources(bowsers_image_viewer PRIVATE assets/bowsers_image_viewer.rc)
@@ -279,21 +304,70 @@ if(BIV_ENABLE_VIDEO)
 endif()
 
 if(MSVC)
-    target_compile_options(bowsers_image_viewer PRIVATE /W4)
+    target_compile_options(bowsers_image_viewer PRIVATE /W4 /utf-8)
+    target_compile_options(bowsers_image_viewer PRIVATE
+        $<$<CONFIG:Release>:/O2 /Ob3 /Oi /Ot /Gy /GL /GS- /Zc:inline>)
+    target_link_options(bowsers_image_viewer PRIVATE
+        $<$<CONFIG:Release>:/LTCG /OPT:REF /OPT:ICF /INCREMENTAL:NO>)
+    target_compile_options(sqlite3 PRIVATE
+        $<$<CONFIG:Release>:/O2 /Ob3 /Oi /Ot /Gy /GL /GS->)
+    target_compile_options(clip PRIVATE
+        $<$<CONFIG:Release>:/O2 /Ob3 /Oi /Ot /Gy /GL>)
 else()
     target_compile_options(bowsers_image_viewer PRIVATE -Wall -Wextra)
 endif()
 
-install(TARGETS bowsers_image_viewer RUNTIME DESTINATION bin)
+# Packages only ship this component, which keeps the install rules of fetched
+# dependencies (e.g. Slint's headers and compiler) out of them.
+set(BIV_INSTALL_COMPONENT app)
+
+# Names the desktop entry, icons and window class. Must match the app id the
+# program reports at runtime.
+set(BIV_APP_ID "bowsers_image_viewer" CACHE STRING "Linux desktop entry and icon name")
+
+install(TARGETS bowsers_image_viewer RUNTIME DESTINATION bin COMPONENT ${BIV_INSTALL_COMPONENT})
+
+foreach(lib IN ITEMS clip lunasvg plutovg)
+    if(TARGET ${lib})
+        get_target_property(lib_type ${lib} TYPE)
+        if(lib_type STREQUAL "SHARED_LIBRARY")
+            install(TARGETS ${lib}
+                RUNTIME DESTINATION bin
+                LIBRARY DESTINATION lib
+                COMPONENT ${BIV_INSTALL_COMPONENT})
+        endif()
+    endif()
+endforeach()
 
 if(UNIX AND NOT APPLE AND BIV_ENABLE_LINUX_DESKTOP_INTEGRATION)
-    install(FILES
-        ui/icon.png
-        DESTINATION share/icons/hicolor/512x512/apps
-        RENAME bowsers_image_viewer.png
-    )
-    install(FILES
-        share/applications/bowsers_image_viewer.desktop
+    set(biv_metainfo io.github.Bowserinator.BowsersImageViewer.metainfo.xml)
+    configure_file(share/applications/bowsers_image_viewer.desktop.in
+        ${CMAKE_CURRENT_BINARY_DIR}/share/applications/${BIV_APP_ID}.desktop @ONLY)
+    configure_file(share/metainfo/${biv_metainfo}.in
+        ${CMAKE_CURRENT_BINARY_DIR}/share/metainfo/${biv_metainfo} @ONLY)
+
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/share/applications/${BIV_APP_ID}.desktop
         DESTINATION share/applications
-    )
+        COMPONENT ${BIV_INSTALL_COMPONENT})
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/share/metainfo/${biv_metainfo}
+        DESTINATION share/metainfo
+        COMPONENT ${BIV_INSTALL_COMPONENT})
+
+    install(FILES ui/icon.png
+        DESTINATION share/icons/hicolor/512x512/apps
+        RENAME ${BIV_APP_ID}.png
+        COMPONENT ${BIV_INSTALL_COMPONENT})
+    foreach(size IN ITEMS 16 24 32 48 64 128 256)
+        install(FILES assets/icons/icon-${size}.png
+            DESTINATION share/icons/hicolor/${size}x${size}/apps
+            RENAME ${BIV_APP_ID}.png
+            COMPONENT ${BIV_INSTALL_COMPONENT})
+    endforeach()
+
+    install(FILES LICENSE.md
+        DESTINATION share/doc/bowsers-image-viewer
+        RENAME copyright
+        COMPONENT ${BIV_INSTALL_COMPONENT})
 endif()
+
+include(cmake/packaging.cmake)
