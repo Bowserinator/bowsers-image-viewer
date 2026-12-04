@@ -33,6 +33,14 @@ export global Palette {
     out property <color> bg-viewport: dark-mode ? #141414 : #d0d0d0;
     out property <color> bg-tab: dark-mode ? #232323 : #f0f0f0;
 
+    // Material color pairs used by transient notifications.
+    out property <color> toast-error-bg: dark-mode ? #8c1d18 : #f9dedc;
+    out property <color> toast-error-fg: dark-mode ? #f9dedc : #410e0b;
+    out property <color> toast-success-bg: dark-mode ? #1b5e20 : #c8e6c9;
+    out property <color> toast-success-fg: dark-mode ? #c8e6c9 : #1b5e20;
+    out property <color> toast-info-bg: dark-mode ? #0d47a1 : #bbdefb;
+    out property <color> toast-info-fg: dark-mode ? #bbdefb : #0d47a1;
+
     // Foreground
     out property <color> fg-primary: dark-mode ? #e6e6e6 : #1a1a1a;
     out property <color> fg-muted: dark-mode ? #9a9a9a : #666666;
@@ -96,6 +104,7 @@ export global Metrics {
     out property <length> sidebar-width-max: 520px;
     out property <length> metadata-row-height: 18px;
 
+    out property <length> font-size-xs: 10px;
     out property <length> font-size-sm: 11px;
     out property <length> font-size-md: 12px;
     out property <length> font-size-lg: 14px;

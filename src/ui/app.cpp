@@ -14,6 +14,8 @@
 #include <portable-file-dialogs.h>
 #include <ranges>
 #include <string>
+#include <system_error>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -185,8 +187,10 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
         const auto globs = butil::join(
             kALL_EXTENSIONS | std::views::transform([](std::string_view e) { return "*" + std::string(e); }), " ");
         pfd::open_file dialog(
-            "Open Image or Video", "", {"Media Files", globs, "All Files", "*"}, pfd::opt::multiselect);
+            "Open Image or Video", m_last_open_directory.string(), {"Media Files", globs, "All Files", "*"},
+            pfd::opt::multiselect);
         auto result = dialog.result();
+        remember_open_directory(result);
         if (result.size() > 1)
             open_files(std::vector<std::filesystem::path>(result.begin(), result.end()));
         else if (!result.empty())
@@ -199,8 +203,10 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
         const auto globs = butil::join(
             kALL_EXTENSIONS | std::views::transform([](std::string_view e) { return "*" + std::string(e); }), " ");
         pfd::open_file dialog(
-            "Open Image or Video", "", {"Media Files", globs, "All Files", "*"}, pfd::opt::multiselect);
+            "Open Image or Video", m_last_open_directory.string(), {"Media Files", globs, "All Files", "*"},
+            pfd::opt::multiselect);
         auto result = dialog.result();
+        remember_open_directory(result);
         for (const auto& r : result)
             add_tab(std::filesystem::path(r));
     });
@@ -268,13 +274,21 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     m_window->on_request_sidebar_width_changed([this] { persist_state(); });
     m_window->on_request_thumbstrip_toggled([this](bool visible) {
         if (visible)
-            refresh_thumbstrip(true, std::nullopt);
+            refresh_directory_listing();
         else
             teardown_thumbstrip();
         persist_state();
     });
     m_window->on_request_thumbstrip_height_changed([this] { persist_state(); });
     m_window->on_request_sidebar_tab_changed([this](SidebarTab) { persist_state(); });
+    m_toasts = std::make_unique<ToastQueue>(m_window);
+    m_window->on_request_rate([this](int stars) { rate_current(stars); });
+    m_window->on_request_undo([this] { undo_last_rating(); });
+    m_window->on_request_remember_zoom_changed([this](bool enabled) {
+        m_remember_zoom = enabled;
+        persist_state();
+    });
+    m_window->on_request_only_images_changed([this](bool enabled) { set_only_images(enabled); });
     m_window->on_request_dark_mode_changed([this](bool) {
         sync_widget_color_scheme();
         persist_state();
@@ -322,6 +336,11 @@ void AppController::apply_persisted_state() {
     if (!m_store)
         return;
 
+    if (auto v = m_store->get(kSTORE_KEY_LAST_OPEN_DIRECTORY)) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(std::filesystem::path(*v), ec) && !ec)
+            m_last_open_directory = *v;
+    }
     if (auto v = m_store->get(kSTORE_KEY_SIDEBAR_VISIBLE)) {
         if (auto b = butil::str_to<bool>(*v))
             m_window->set_sidebar_visible(*b);
@@ -366,6 +385,18 @@ void AppController::apply_persisted_state() {
         if (auto b = butil::str_to<bool>(*v))
             m_window->set_dark_mode(*b);
     }
+    if (auto v = m_store->get(kSTORE_KEY_REMEMBER_ZOOM)) {
+        if (auto b = butil::str_to<bool>(*v)) {
+            m_remember_zoom = *b;
+            m_window->set_remember_zoom(*b);
+        }
+    }
+    if (auto v = m_store->get(kSTORE_KEY_ONLY_IMAGES)) {
+        if (auto b = butil::str_to<bool>(*v)) {
+            m_only_images = *b;
+            m_window->set_only_images(*b);
+        }
+    }
     if (auto v = m_store->get(kSTORE_KEY_VIDEO_VOLUME)) {
         if (auto n = butil::str_to<double>(*v))
             m_video->set_volume(static_cast<float>(std::clamp(*n, 0.0, 1.0)));
@@ -383,6 +414,15 @@ void AppController::apply_persisted_state() {
     }
     update_favorite_button();
     restore_window_size();
+}
+
+void AppController::remember_open_directory(const std::vector<std::string>& paths) {
+    if (paths.empty())
+        return;
+    m_last_open_directory = std::filesystem::path(paths.front()).parent_path();
+    if (m_last_open_directory.empty())
+        m_last_open_directory = std::filesystem::current_path();
+    persist_state();
 }
 
 void AppController::sync_widget_color_scheme() {
@@ -403,12 +443,15 @@ void AppController::persist_state() {
     m_store->set(kSTORE_KEY_BG_COLOR_MODE, std::to_string(static_cast<int>(m_bg_color_mode)));
     m_store->set(kSTORE_KEY_SORT_OPTION, std::to_string(static_cast<int>(m_sort_mode)));
     m_store->set(kSTORE_KEY_SORT_DESCENDING, bool_str(m_sort_descending));
+    m_store->set(kSTORE_KEY_REMEMBER_ZOOM, bool_str(m_remember_zoom));
+    m_store->set(kSTORE_KEY_ONLY_IMAGES, bool_str(m_only_images));
     m_store->set(kSTORE_KEY_VIDEO_VOLUME, std::to_string(m_video->volume()));
     m_store->set(kSTORE_KEY_VIDEO_TIME_REMAINING, bool_str(m_video->time_display_remaining()));
 
     std::vector<std::string> favs(m_favorites.begin(), m_favorites.end());
     std::sort(favs.begin(), favs.end());
     m_store->set(kSTORE_KEY_FAVORITES, encode_list(favs));
+    m_store->set(kSTORE_KEY_LAST_OPEN_DIRECTORY, m_last_open_directory.string());
 
     // Use the last size observed while the window was alive. After run()
     // returns, Window::size() is often the initial default (or 0), which
@@ -418,6 +461,7 @@ void AppController::persist_state() {
         m_store->set(kSTORE_KEY_WINDOW_HEIGHT, std::to_string(static_cast<int>(std::lround(m_saved_window_h))));
         m_store->set(kSTORE_KEY_WINDOW_SCALE, std::to_string(m_saved_window_scale));
     }
+    m_store->set(kSTORE_KEY_WINDOW_MAXIMIZED, bool_str(m_saved_window_maximized));
     if (m_saved_window_pos) {
         m_store->set(kSTORE_KEY_WINDOW_X, std::to_string(m_saved_window_x));
         m_store->set(kSTORE_KEY_WINDOW_Y, std::to_string(m_saved_window_y));
@@ -436,7 +480,7 @@ void AppController::update_favorite_button() {
         m_window->set_is_favorited(false);
         return;
     }
-    const auto key = current_source_key();
+    const auto key = m_current_file_deleted && m_doc ? source_key(m_doc->source()) : current_source_key();
     m_window->set_is_favorited(!key.empty() && m_favorites.contains(key));
 }
 
@@ -467,6 +511,9 @@ void AppController::rebuild_visible() {
 }
 
 void AppController::clear_viewport_image() {
+    m_current_file_deleted = false;
+    m_deleted_file_has_successor = false;
+    m_deleted_file_position = 0;
     m_video->stop();
     m_doc.reset();
     m_has_transparency = false;
@@ -479,18 +526,8 @@ void AppController::clear_viewport_image() {
     m_window->set_image_width(0);
     m_window->set_image_height(0);
     m_window->set_source_label(slint::SharedString());
-    m_window->set_current_file_path(slint::SharedString());
-    m_window->set_current_file_aspect(slint::SharedString());
     m_window->set_current_file_size(slint::SharedString());
-    m_window->set_current_file_format(slint::SharedString());
-    m_window->set_current_file_source(slint::SharedString());
-    m_window->set_current_exif_camera(slint::SharedString());
-    m_window->set_current_exif_date(slint::SharedString());
-    m_window->set_current_exif_exposure(slint::SharedString());
-    m_window->set_current_exif_aperture(slint::SharedString());
-    m_window->set_current_exif_iso(slint::SharedString());
-    m_window->set_current_exif_focal(slint::SharedString());
-    m_window->set_current_exif_gps(slint::SharedString());
+    set_metadata_rows({});
     m_window->set_is_favorited(false);
     m_window->set_thumb_current_index(0);
 }
@@ -589,16 +626,39 @@ void AppController::restore_window_size() {
         h *= current_scale / saved_scale;
     }
 
+    if (auto v = m_store->get(kSTORE_KEY_WINDOW_MAXIMIZED)) {
+        if (auto b = butil::str_to<bool>(*v))
+            m_saved_window_maximized = *b;
+    }
+
     m_saved_window_w = w;
     m_saved_window_h = h;
     m_saved_window_scale = current_scale > 0.0f ? current_scale : 1.0f;
     m_window->set_restored_width(w);
     m_window->set_restored_height(h);
-    set_window_size_clamped(w, h);
+    if (!m_window->window().is_maximized())
+        set_window_size_clamped(w, h);
+    if (m_saved_window_maximized) {
+        m_window->window().set_maximized(true);
+        m_maximize_grace_ticks = kMAXIMIZE_GRACE_TICKS;
+    }
 }
 
 void AppController::note_live_window_size() {
     if (!m_window_size_ready)
+        return;
+    // Right after a restore, is_maximized() can still read false until the
+    // window system has applied it; don't let that overwrite the saved state.
+    if (m_maximize_grace_ticks > 0) {
+        --m_maximize_grace_ticks;
+        if (!m_window->window().is_maximized())
+            return;
+        m_maximize_grace_ticks = 0;
+    }
+    m_saved_window_maximized = m_window->window().is_maximized();
+    // While maximized, the live size/position are the maximized ones; keep
+    // the last normal ones so un-maximizing restores them.
+    if (m_saved_window_maximized)
         return;
     const auto sz = m_window->window().size();
     const float w = static_cast<float>(sz.width);
@@ -633,6 +693,14 @@ void AppController::set_bg_color_mode(BgColorMode mode) {
     persist_state();
 }
 
+void AppController::invalidate_sibling_caches() {
+    ++m_folder_gen;
+    m_loader.clear();
+    m_thumb_cache.assign(m_dir->siblings().size(), std::nullopt);
+    m_thumb_lru.clear();
+    m_thumb_lru_pos.clear();
+}
+
 // Shared by set_sort_mode()/set_sort_descending(): re-sorts m_dir per the
 // current m_sort_mode/m_sort_descending and refreshes everything keyed off
 // sibling index. Sibling indices just changed meaning; the sibling-indexed
@@ -643,11 +711,12 @@ void AppController::resort_directory() {
     if (!m_dir)
         return;
     m_dir->resort(m_sort_mode, m_sort_descending);
-    ++m_folder_gen;
-    m_loader.clear();
-    m_thumb_cache.assign(m_dir->siblings().size(), std::nullopt);
-    m_thumb_lru.clear();
-    m_thumb_lru_pos.clear();
+    invalidate_sibling_caches();
+    if (m_current_file_deleted) {
+        m_deleted_file_position = m_dir->current_index() + (m_deleted_file_has_successor ? 0 : 1);
+        apply_visible_filter();
+        return;
+    }
     rebuild_visible();
     if (auto d = display_index_of(m_dir->current_index()))
         m_window->set_thumb_current_index(static_cast<int>(*d));
@@ -679,10 +748,10 @@ void AppController::set_filter_favorites(bool enabled) {
         return;
     m_filter_favorites = enabled;
     m_window->set_filter_favorites(enabled);
-    apply_favorites_filter();
+    apply_visible_filter();
 }
 
-void AppController::apply_favorites_filter() {
+void AppController::apply_visible_filter(bool force_reload) {
     if (!m_dir) {
         if (m_filter_favorites)
             show_empty_state();
@@ -695,6 +764,25 @@ void AppController::apply_favorites_filter() {
 
     const auto prev_sib = m_dir->current_index();
     rebuild_visible();
+    if (m_current_file_deleted) {
+        m_showing_empty = false;
+        m_window->set_viewport_message(slint::SharedString());
+        if (!m_visible.empty()) {
+            if (!display_index_of(m_dir->current_index())) {
+                auto it = std::lower_bound(m_visible.begin(), m_visible.end(), m_dir->current_index());
+                if (it == m_visible.end())
+                    --it;
+                m_dir->jump_to(*it);
+            }
+            if (auto d = display_index_of(m_dir->current_index()))
+                m_window->set_thumb_current_index(static_cast<int>(*d));
+            m_deleted_file_has_successor = m_dir->current_index() >= m_deleted_file_position;
+        }
+        materialize_default_thumb_window();
+        refresh_thumbstrip(true, std::nullopt);
+        update_favorite_button();
+        return;
+    }
     if (m_visible.empty()) {
         show_empty_state();
         return;
@@ -703,7 +791,7 @@ void AppController::apply_favorites_filter() {
     m_showing_empty = false;
     m_window->set_viewport_message(slint::SharedString());
 
-    bool need_reload = !m_doc;
+    bool need_reload = force_reload || !m_doc;
     if (!display_index_of(m_dir->current_index())) {
         auto it = std::lower_bound(m_visible.begin(), m_visible.end(), prev_sib);
         if (it == m_visible.end())
@@ -723,8 +811,127 @@ void AppController::apply_favorites_filter() {
     refresh_thumbstrip(true, std::nullopt);
 }
 
+void AppController::refresh_directory_listing() {
+    if (!m_dir)
+        return;
+    auto dir = DirectoryModel::open(m_dir->root(), m_sort_mode, m_sort_descending, !m_only_images);
+    if (!dir)
+        return;  // folder is gone; keep showing what we have
+
+    const auto prev_key = current_source_key();
+    const auto prev_index = m_dir->current_index();
+    std::optional<ImageSource> previous_source;
+    if (!m_dir->siblings().empty())
+        previous_source = m_dir->current();
+
+    const auto& sibs = dir->siblings();
+    const auto new_sibling_count = sibs.size();
+    auto it = std::ranges::find_if(sibs, [&](const ImageSource& s) { return source_key(s) == prev_key; });
+    const bool kept = it != sibs.end();
+    if (kept)
+        dir->jump_to(static_cast<std::size_t>(it - sibs.begin()));
+    else if (!sibs.empty())
+        dir->jump_to(std::min(prev_index, sibs.size() - 1));
+    if (m_current_file_deleted)
+        m_deleted_file_position = dir->current_index() + (m_deleted_file_has_successor ? 0 : 1);
+
+    const auto* previous_file = previous_source ? std::get_if<FileSource>(&*previous_source) : nullptr;
+    std::error_code ec;
+    const bool deleted = !m_current_file_deleted && previous_file
+        && !std::filesystem::exists(previous_file->path, ec) && !ec && m_doc
+        && source_key(m_doc->source()) == prev_key;
+
+    m_dir = std::move(dir);
+    invalidate_sibling_caches();
+    if (deleted) {
+        m_current_file_deleted = true;
+        m_deleted_file_position = prev_index;
+        m_deleted_file_has_successor = prev_index < new_sibling_count;
+        std::string name = display_name(*previous_source);
+        if (name.size() > 48) {
+            name.resize(45);
+            while (!name.empty() && (static_cast<unsigned char>(name.back()) & 0xC0) == 0x80)
+                name.pop_back();
+            if (!name.empty() && (static_cast<unsigned char>(name.back()) & 0xC0) == 0xC0)
+                name.pop_back();
+            name += "…";
+        }
+        m_toasts->show(name + " was deleted on disk", ToastKind::Error);
+    }
+    apply_visible_filter(!kept);
+}
+
+void AppController::set_only_images(bool enabled) {
+    m_only_images = enabled;
+    refresh_directory_listing();
+    persist_state();
+}
+
+void AppController::rate_current(int stars) {
+    if (m_current_file_deleted) {
+        m_toasts->show("Can't rate a file deleted on disk", ToastKind::Error);
+        return;
+    }
+    if (m_showing_empty || !m_dir || m_dir->siblings().empty())
+        return;
+    const auto* file = std::get_if<FileSource>(&m_dir->current());
+    if (!file || !rating::supported(file->path)) {
+        m_toasts->show("Rating isn't supported for this file type", ToastKind::Error);
+        return;
+    }
+    const auto before = rating::read(file->path);
+    if (!before || !rating::write(file->path, rating::from_stars(stars))) {
+        m_toasts->show("Couldn't change rating", ToastKind::Error);
+        return;
+    }
+
+    constexpr std::size_t kMaxHistory = 100;
+    if (m_rating_history.size() >= kMaxHistory)
+        m_rating_history.erase(m_rating_history.begin());
+    const int id = m_next_rating_id++;
+    m_rating_history.push_back(RatingChange{id, file->path, *before});
+    constexpr int kRatingToastMs = 2500;
+    m_toasts->show("Rated", ToastKind::Success, stars, "UNDO", [this, id] { undo_rating_change(id); }, kRatingToastMs);
+}
+
+void AppController::undo_rating_change(int id) {
+    auto it = std::ranges::find(m_rating_history, id, &RatingChange::id);
+    if (it == m_rating_history.end())
+        return;
+    const auto change = std::move(*it);
+    m_rating_history.erase(it);
+    if (rating::write(change.path, change.before))
+        m_toasts->show("Rating change undone", ToastKind::Info);
+    else
+        m_toasts->show("Couldn't undo rating change", ToastKind::Error);
+}
+
+void AppController::undo_last_rating() {
+    if (!m_rating_history.empty())
+        undo_rating_change(m_rating_history.back().id);
+}
+
+void AppController::set_metadata_rows(const std::vector<sidebar::MetadataRow>& rows) {
+    std::vector<MetaItem> items;
+    items.reserve(rows.size());
+    std::size_t widest_label = std::string_view("Encoding").size();
+    for (const auto& r : rows) {
+        MetaItem item;
+        item.kind  = static_cast<int>(r.kind);
+        item.label = slint::SharedString(r.label);
+        item.value = slint::SharedString(r.value);
+        item.stars = r.stars;
+        // Headers span the row instead of using the label column.
+        if (r.kind != sidebar::MetadataRow::Kind::Header)
+            widest_label = std::max(widest_label, r.label.size());
+        items.push_back(std::move(item));
+    }
+    m_window->set_metadata_label_chars((static_cast<int>(widest_label) / 2) + 1);
+    m_window->set_metadata_rows(std::make_shared<slint::VectorModel<MetaItem>>(std::move(items)));
+}
+
 void AppController::toggle_favorite() {
-    const auto key = current_source_key();
+    const auto key = m_current_file_deleted && m_doc ? source_key(m_doc->source()) : current_source_key();
     if (key.empty() || m_showing_empty)
         return;
     if (m_favorites.contains(key))
@@ -734,7 +941,7 @@ void AppController::toggle_favorite() {
     update_favorite_button();
     persist_state();
     if (m_filter_favorites)
-        apply_favorites_filter();
+        apply_visible_filter();
 }
 
 // Shared by open_path() (and, via that, add_tab()): resets loader/thumb state for a freshly
@@ -743,12 +950,11 @@ void AppController::toggle_favorite() {
 // unsupported extension): keep the folder's thumbstrip/sidebar context but show
 // the error overlay instead of jumping to some other image in the folder.
 void AppController::adopt_directory(std::optional<DirectoryModel> dir, std::string_view error) {
+    m_current_file_deleted = false;
+    m_deleted_file_has_successor = false;
+    m_deleted_file_position = 0;
     m_dir = std::move(dir);
-    ++m_folder_gen;
-    m_loader.clear();
-    m_thumb_cache.assign(m_dir->siblings().size(), std::nullopt);
-    m_thumb_lru.clear();
-    m_thumb_lru_pos.clear();
+    invalidate_sibling_caches();
     rebuild_visible();
     if (!error.empty()) {
         show_empty_state(error);
@@ -790,7 +996,7 @@ void AppController::open_path(const std::filesystem::path& path) {
                                                           : path.parent_path();
     apply_explorer_folder_sort(folder);
 
-    auto dir = DirectoryModel::open(path, m_sort_mode, m_sort_descending);
+    auto dir = DirectoryModel::open(path, m_sort_mode, m_sort_descending, !m_only_images);
     if (!dir) {
         butil::log.error("Could not open '{}'", path.string());
         const auto name = open_target_name(path);
@@ -950,24 +1156,48 @@ void AppController::set_initial_size(float w, float h) {
 }
 
 void AppController::go_next() {
-    if (!m_dir || m_visible.size() < 2)
+    if (!m_dir || m_visible.empty() || (m_visible.size() < 2 && !m_current_file_deleted))
         return;
+    if (m_current_file_deleted && m_deleted_file_has_successor) {
+        m_current_file_deleted = false;
+        m_deleted_file_has_successor = false;
+        m_deleted_file_position = 0;
+        const auto prev = m_dir->current_index();
+        refresh_current_image();
+        refresh_thumbstrip(true, prev);
+        return;
+    }
     auto d = display_index_of(m_dir->current_index());
     if (!d)
         return;
     const auto prev = m_dir->current_index();
+    m_current_file_deleted = false;
+    m_deleted_file_has_successor = false;
+    m_deleted_file_position = 0;
     m_dir->jump_to(m_visible[(*d + 1) % m_visible.size()]);
     refresh_current_image();
     refresh_thumbstrip(true, prev);
 }
 
 void AppController::go_prev() {
-    if (!m_dir || m_visible.size() < 2)
+    if (!m_dir || m_visible.empty() || (m_visible.size() < 2 && !m_current_file_deleted))
         return;
+    if (m_current_file_deleted && !m_deleted_file_has_successor) {
+        m_current_file_deleted = false;
+        m_deleted_file_has_successor = false;
+        m_deleted_file_position = 0;
+        const auto prev = m_dir->current_index();
+        refresh_current_image();
+        refresh_thumbstrip(true, prev);
+        return;
+    }
     auto d = display_index_of(m_dir->current_index());
     if (!d)
         return;
     const auto prev = m_dir->current_index();
+    m_current_file_deleted = false;
+    m_deleted_file_has_successor = false;
+    m_deleted_file_position = 0;
     m_dir->jump_to(m_visible[(*d == 0 ? m_visible.size() : *d) - 1]);
     refresh_current_image();
     refresh_thumbstrip(true, prev);
@@ -977,6 +1207,9 @@ void AppController::jump_to(std::size_t display_index) {
     if (!m_dir || display_index >= m_visible.size())
         return;
     const auto prev = m_dir->current_index();
+    m_current_file_deleted = false;
+    m_deleted_file_has_successor = false;
+    m_deleted_file_position = 0;
     m_dir->jump_to(m_visible[display_index]);
     refresh_current_image();
     refresh_thumbstrip(false, prev);
@@ -1123,10 +1356,20 @@ void AppController::apply_main_document(MainLoadResult&& res) {
     if (res.thumb && thumbstrip_active())
         insert_thumb(res.index, to_slint_image(std::move(*res.thumb)));
 
-    m_window->set_fit_mode(true);
-    m_window->set_zoom_percent(100.0f);
-    m_window->set_vp_x(0.0);
-    m_window->set_vp_y(0.0);
+    if (m_remember_zoom && !m_window->get_fit_mode()) {
+        // Keep the zoom level, but centre the new image at it: the old pan
+        // belongs to the previous image's size.
+        const float zoom = m_window->get_zoom_percent() / 100.0f;
+        const float vw   = m_window->get_viewport_w();
+        const float vh   = m_window->get_viewport_h();
+        m_window->set_vp_x(std::max(0.0f, (static_cast<float>(m_doc->width()) * zoom - vw) / 2.0f));
+        m_window->set_vp_y(std::max(0.0f, (static_cast<float>(m_doc->height()) * zoom - vh) / 2.0f));
+    } else {
+        m_window->set_fit_mode(true);
+        m_window->set_zoom_percent(100.0f);
+        m_window->set_vp_x(0.0);
+        m_window->set_vp_y(0.0);
+    }
     m_window->set_rotation(0);
     m_window->set_flip_h(false);
     m_window->set_flip_v(false);
@@ -1151,20 +1394,10 @@ void AppController::apply_main_document(MainLoadResult&& res) {
     if (!m_has_transparency)
         m_window->set_checkerboard_image(slint::Image());
 
-    const auto meta = sidebar::collect_metadata(m_doc->source());
-    m_window->set_current_file_path(slint::SharedString(meta.path));
-    m_window->set_current_file_aspect(
-        slint::SharedString(sidebar::format_aspect_ratio(m_doc->width(), m_doc->height())));
+    const auto meta = sidebar::collect_metadata(
+        m_doc->source(), display_name(m_doc->source()), m_doc->width(), m_doc->height());
     m_window->set_current_file_size(slint::SharedString(meta.size));
-    m_window->set_current_file_format(slint::SharedString(meta.format));
-    m_window->set_current_file_source(slint::SharedString(meta.source));
-    m_window->set_current_exif_camera(slint::SharedString(meta.camera));
-    m_window->set_current_exif_date(slint::SharedString(meta.date));
-    m_window->set_current_exif_exposure(slint::SharedString(meta.exposure));
-    m_window->set_current_exif_aperture(slint::SharedString(meta.aperture));
-    m_window->set_current_exif_iso(slint::SharedString(meta.iso));
-    m_window->set_current_exif_focal(slint::SharedString(meta.focal));
-    m_window->set_current_exif_gps(slint::SharedString(meta.gps));
+    set_metadata_rows(meta.rows);
     update_favorite_button();
 
     // Videos and animated GIFs/WebPs: the still on screen is a poster / first

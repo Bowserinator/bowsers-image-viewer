@@ -21,6 +21,8 @@ import { ViewportLegend } from "widgets/viewport_legend.slint";
 import { HistogramOverlay } from "widgets/histogram_overlay.slint";
 import { Sidebar } from "sidebar/sidebar.slint";
 import { FolderRow } from "sidebar/pages/folder_page.slint";
+import { ToastHost, ToastEntry } from "widgets/toast.slint";
+import { MetaItem } from "sidebar/pages/metadata_page.slint";
 import { TooltipLayer } from "widgets/tooltip_layer.slint";
 
 // Palette/Metrics/BgColorMode/SidebarTab are re-exported so C++ gets a
@@ -31,6 +33,8 @@ export {
     ChannelMode,
     ThumbEntry,
     TabEntry,
+    ToastEntry,
+    MetaItem,
     WidgetPalette,
     Palette,
     Metrics,
@@ -114,6 +118,7 @@ export component AppWindow inherits Window {
     in property <int> thumb-entries-offset: 0;
     in property <int> thumb-entries-total: 0;
     in property <[TabEntry]> tabs: [];
+    in property <[ToastEntry]> toasts: [];
     in property <[FolderRow]> folder-rows: [];
     in property <bool> folder-loading: false;
     in property <int> thumb-current-index: 0;
@@ -138,22 +143,15 @@ export component AppWindow inherits Window {
     in-out property <bool> filter-favorites: false;
     in-out property <BgColorMode> bg-color-mode: BgColorMode.black;
     in-out property <bool> dark-mode <=> Palette.dark-mode;
+    in-out property <bool> remember-zoom: false;
+    in-out property <bool> only-images: false;
     in property <string> viewport-message: "";
     in-out property <length> sidebar-width: Metrics.sidebar-width;
     in-out property <length> thumbstrip-height: Metrics.thumbstrip-height;
-    in property <string> current-file-path: "";
-    in property <string> current-file-aspect: "";
     in property <string> current-file-size: "";
-    in property <string> current-file-format: "";
     in property <string> current-file-encoding: "";
-    in property <string> current-file-source: "";
-    in property <string> current-exif-camera: "";
-    in property <string> current-exif-date: "";
-    in property <string> current-exif-exposure: "";
-    in property <string> current-exif-aperture: "";
-    in property <string> current-exif-iso: "";
-    in property <string> current-exif-focal: "";
-    in property <string> current-exif-gps: "";
+    in property <[MetaItem]> metadata-rows: [];
+    in property <int> metadata-label-chars: 0;
 
     // ---- Video / animated GIF playback (driven by VideoController) ----
     in property <bool> video-active: false;
@@ -272,6 +270,12 @@ export component AppWindow inherits Window {
     callback request-thumbstrip-height-changed();
     callback request-sidebar-tab-changed(SidebarTab);
     callback request-dark-mode-changed(bool);
+    callback request-rate(int);
+    callback request-undo();
+    callback request-toast-action(int);
+    callback request-toast-expired(int);
+    callback request-remember-zoom-changed(bool);
+    callback request-only-images-changed(bool);
 
     forward-focus: key-scope;
 
@@ -296,6 +300,13 @@ export component AppWindow inherits Window {
             if (root.video-active && !event.modifiers.control && event.text == ",") { root.request-video-step(-1); return accept; }
             if (root.video-active && !event.modifiers.control && event.text == ".") { root.request-video-step(1); return accept; }
             if (event.text == "f") { root.fit-mode = true; root.request-fit(); return accept; }
+            if (event.modifiers.control && !event.modifiers.shift && (event.text == "z" || event.text == "Z")) { root.request-undo(); return accept; }
+            // Shift+digit arrives as the shifted symbol on most layouts.
+            if (!event.modifiers.control && (event.text == "!" || (event.modifiers.shift && event.text == "1"))) { root.request-rate(1); return accept; }
+            if (!event.modifiers.control && (event.text == "@" || (event.modifiers.shift && event.text == "2"))) { root.request-rate(2); return accept; }
+            if (!event.modifiers.control && (event.text == "#" || (event.modifiers.shift && event.text == "3"))) { root.request-rate(3); return accept; }
+            if (!event.modifiers.control && (event.text == "$" || (event.modifiers.shift && event.text == "4"))) { root.request-rate(4); return accept; }
+            if (!event.modifiers.control && (event.text == "%" || (event.modifiers.shift && event.text == "5"))) { root.request-rate(5); return accept; }
             if (event.text == "1") { root.channel-mode = ChannelMode.rgb; root.request-channel-changed(root.channel-mode); return accept; }
             if (event.text == "2") { root.channel-mode = ChannelMode.luminance; root.request-channel-changed(root.channel-mode); return accept; }
             if (event.text == "3") { root.channel-mode = ChannelMode.saturation; root.request-channel-changed(root.channel-mode); return accept; }
@@ -318,20 +329,9 @@ export component AppWindow inherits Window {
             folder-loading: root.folder-loading;
             folder-row-clicked(i) => { root.request-folder-row-clicked(i); }
             active-tab <=> root.sidebar-active-tab;
-            filename: root.current-filename;
-            file-path: root.current-file-path;
-            file-dimensions: root.image-width + " x " + root.image-height;
-            file-aspect-ratio: root.current-file-aspect;
-            file-size: root.current-file-size;
-            file-format: root.current-file-format;
-            file-encoding: root.current-file-encoding;
-            exif-camera: root.current-exif-camera;
-            exif-date: root.current-exif-date;
-            exif-exposure: root.current-exif-exposure;
-            exif-aperture: root.current-exif-aperture;
-            exif-iso: root.current-exif-iso;
-            exif-focal: root.current-exif-focal;
-            exif-gps: root.current-exif-gps;
+            metadata-rows: root.metadata-rows;
+            metadata-label-chars: root.metadata-label-chars;
+            encoding: root.current-file-encoding;
             channel-mode: root.channel-mode;
             heatmap-enabled: root.heatmap-enabled;
             channel-mode-changed(m) => {
@@ -349,36 +349,12 @@ export component AppWindow inherits Window {
             visible: root.sidebar-visible;
             width: 0px;
 
-            // Drag zone sits on the sidebar side of the dividing line.
-            grab := TouchArea {
-                x: -Metrics.spacing-sm;
-                width: Metrics.spacing-sm;
-                height: parent.height;
-                mouse-cursor: MouseCursor.col-resize;
-
-                property <length> start-x: 0;
-                property <length> start-width: 0;
-
-                pointer-event(e) => {
-                    if (e.kind == PointerEventKind.down) {
-                        self.start-x = self.mouse-x;
-                        self.start-width = root.sidebar-width;
-                    } else if (e.kind == PointerEventKind.move && self.pressed) {
-                        root.sidebar-width = min(min(Metrics.sidebar-width-max, root.width - 360px),
-                                                 max(Metrics.sidebar-width-min,
-                                                     self.start-width + (self.mouse-x - self.start-x)));
-                    } else if (e.kind == PointerEventKind.up) {
-                        root.request-sidebar-width-changed();
-                    }
-                }
-            }
-
             Rectangle {
                 x: -Metrics.border-width;
                 width: Metrics.border-width;
                 height: parent.height;
-                background: grab.pressed ? Palette.accent
-                    : grab.has-hover ? Palette.border-strong
+                background: sidebar-grab.pressed ? Palette.accent
+                    : sidebar-grab.has-hover ? Palette.border-strong
                     : Palette.border;
             }
         }
@@ -393,6 +369,8 @@ export component AppWindow inherits Window {
                 interpolation-mode: root.interpolation-mode;
                 tile-image: root.tile-image;
                 tile-enabled: root.gpu-view-available && !root.video-active;
+                remember-zoom: root.remember-zoom;
+                only-images: root.only-images;
                 open-clicked => { root.request-open(); }
                 filter-favorites-clicked => {
                     root.filter-favorites = !root.filter-favorites;
@@ -405,6 +383,14 @@ export component AppWindow inherits Window {
                 dark-mode-toggled => {
                     root.dark-mode = !root.dark-mode;
                     root.request-dark-mode-changed(root.dark-mode);
+                }
+                remember-zoom-toggled => {
+                    root.remember-zoom = !root.remember-zoom;
+                    root.request-remember-zoom-changed(root.remember-zoom);
+                }
+                only-images-toggled => {
+                    root.only-images = !root.only-images;
+                    root.request-only-images-changed(root.only-images);
                 }
                 bg-color-changed => {
                 // Explicit cycle (Slint enums don't support arithmetic), so
@@ -738,6 +724,50 @@ export component AppWindow inherits Window {
                 reset-view-clicked => { root.rotation = 0; root.flip-h = false; root.flip-v = false; }
             }
         }
+    }
+
+    // Sidebar drag zone, on the sidebar side of the dividing line. It lives at
+    // window level and stays put while a drag is in progress, so the pointer
+    // position is always measured against a fixed origin and the edge follows
+    // the cursor even when frames lag behind.
+    sidebar-grab := TouchArea {
+        visible: root.sidebar-visible;
+        x: self.dragging ? self.origin-x : root.sidebar-width - Metrics.spacing-sm;
+        y: 0px;
+        width: Metrics.spacing-sm;
+        height: root.height;
+        mouse-cursor: MouseCursor.col-resize;
+
+        property <bool> dragging: false;
+        property <length> origin-x: 0;
+        property <length> grab-offset: 0;
+
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                self.origin-x = root.sidebar-width - Metrics.spacing-sm;
+                self.grab-offset = self.mouse-x;
+                self.dragging = true;
+            } else if (e.kind == PointerEventKind.move && self.dragging) {
+                root.sidebar-width = min(min(Metrics.sidebar-width-max, root.width - 360px),
+                                         max(Metrics.sidebar-width-min,
+                                             self.origin-x + Metrics.spacing-sm + (self.mouse-x - self.grab-offset)));
+            } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                if (self.dragging) {
+                    self.dragging = false;
+                    root.request-sidebar-width-changed();
+                }
+            }
+        }
+    }
+
+    ToastHost {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height - Metrics.statusbar-height;
+        toasts: root.toasts;
+        action(id) => { root.request-toast-action(id); }
+        expired(id) => { root.request-toast-expired(id); }
     }
 
     TooltipLayer { }

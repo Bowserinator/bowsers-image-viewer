@@ -60,6 +60,45 @@ component ToolbarIconButton inherits Rectangle {
     }
 }
 
+// One row of the settings dropdown: a fixed-width icon column (so the label
+// never shifts when the icon is hidden) followed by the label.
+component SettingsRow inherits Rectangle {
+    in property <image> icon;
+    in property <bool> show-icon: true;
+    in property <string> label;
+    callback clicked();
+    height: 26px;
+    background: touch.has-hover ? Palette.bg-active.with-alpha(0.12) : transparent;
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+
+    HorizontalLayout {
+        padding-left: Metrics.spacing-sm;
+        padding-right: Metrics.spacing-sm;
+        spacing: Metrics.spacing-sm;
+
+        Rectangle {
+            width: Metrics.icon-size;
+            Image {
+                source: root.icon;
+                width: Metrics.icon-size;
+                height: Metrics.icon-size;
+                colorize: Palette.fg-primary;
+                visible: root.show-icon;
+            }
+        }
+        Text {
+            text: root.label;
+            color: Palette.fg-primary;
+            font-size: Metrics.font-size-md;
+            vertical-alignment: center;
+        }
+    }
+}
+
 export component Toolbar inherits Rectangle {
     cache-rendering-hint: true;
     in property <string> current-filename: "";
@@ -70,6 +109,8 @@ export component Toolbar inherits Rectangle {
     in property <InterpolationMode> interpolation-mode: InterpolationMode.regular;
     in property <bool> tile-image: false;
     in property <bool> tile-enabled: true;
+    in property <bool> remember-zoom: false;
+    in property <bool> only-images: false;
 
     // Tooltip texts: override from the parent, or translate via @tr().
     in property <string> open-tooltip: @tr("Open image (Ctrl+O)");
@@ -78,7 +119,7 @@ export component Toolbar inherits Rectangle {
     in property <string> copy-tooltip: @tr("Copy image to clipboard");
     in property <string> print-tooltip: @tr("Print image");
     in property <string> open-folder-tooltip: @tr("Open containing folder");
-    in property <string> dark-mode-tooltip: root.dark-mode ? @tr("Switch to light mode") : @tr("Switch to dark mode");
+    in property <string> settings-tooltip: @tr("Settings");
     in property <string> bg-color-tooltip: root.bg-color-mode == BgColorMode.black ? @tr("Background: black")
                                           : root.bg-color-mode == BgColorMode.white ? @tr("Background: white")
                                           : @tr("Background: checkerboard");
@@ -94,6 +135,8 @@ export component Toolbar inherits Rectangle {
     callback print-clicked();
     callback open-folder-clicked();
     callback dark-mode-toggled();
+    callback remember-zoom-toggled();
+    callback only-images-toggled();
     callback bg-color-changed();
     callback interpolation-changed();
     callback tile-clicked();
@@ -106,6 +149,41 @@ export component Toolbar inherits Rectangle {
         y: parent.height - Metrics.border-width;
         height: Metrics.border-width;
         background: Palette.border;
+    }
+
+    settings-popup := PopupWindow {
+        x: root.width - self.width - Metrics.spacing-sm;
+        y: root.height;
+        width: 190px;
+        close-policy: close-on-click-outside;
+
+        Rectangle {
+            background: Palette.bg-panel-alt;
+            border-width: Metrics.border-width;
+            border-color: Palette.border;
+        }
+
+        VerticalLayout {
+            padding: Metrics.border-width;
+
+            SettingsRow {
+                icon: root.dark-mode ? Icons.dark-mode : Icons.light-mode;
+                label: root.dark-mode ? @tr("Dark mode") : @tr("Light mode");
+                clicked => { root.dark-mode-toggled(); }
+            }
+            SettingsRow {
+                icon: Icons.checkmark;
+                show-icon: root.remember-zoom;
+                label: @tr("Remember zoom level");
+                clicked => { root.remember-zoom-toggled(); }
+            }
+            SettingsRow {
+                icon: Icons.checkmark;
+                show-icon: root.only-images;
+                label: @tr("Only search images");
+                clicked => { root.only-images-toggled(); }
+            }
+        }
     }
 
     HorizontalLayout {
@@ -172,14 +250,6 @@ export component Toolbar inherits Rectangle {
                 icon-color: Palette.fg-muted;
                 clicked => { root.bg-color-changed(); }
             }
-            ToolbarIconButton {
-                tooltip-text: root.dark-mode-tooltip;
-                tooltip-align-end: true;
-                has-icon: true;
-                icon: root.dark-mode ? Icons.light-mode : Icons.dark-mode;
-                icon-color: Palette.fg-muted;
-                clicked => { root.dark-mode-toggled(); }
-            }
 
             // Extra gap between the mode toggles and the action buttons.
             Rectangle {
@@ -221,6 +291,14 @@ export component Toolbar inherits Rectangle {
                 icon: Icons.folder-open;
                 icon-color: Palette.fg-muted;
                 clicked => { root.open-folder-clicked(); }
+            }
+            ToolbarIconButton {
+                tooltip-text: root.settings-tooltip;
+                tooltip-align-end: true;
+                has-icon: true;
+                icon: Icons.settings;
+                icon-color: Palette.fg-muted;
+                clicked => { settings-popup.show(); }
             }
         }
     }

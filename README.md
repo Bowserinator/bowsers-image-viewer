@@ -48,6 +48,8 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - `4` — Saturation + Hue channel view
 - `5` — Adaptive binaration
 - `h` — toggle heatmap
+- `Shift+1` … `Shift+5` — rate the current image 1–5 stars
+- `Ctrl+Z` — undo the last rating change
 - `Ctrl+,` / `Ctrl+.` — rotate left / rotate right
 - `r` / `Shift+R` — rotate right / rotate left
 - `Ctrl+F` — flip horizontal

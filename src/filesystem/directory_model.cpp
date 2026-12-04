@@ -18,8 +18,9 @@ namespace biv {
 
 namespace {
 
-bool has_image_extension(const std::filesystem::path& p) {
-    return butil::contains(kALL_EXTENSIONS, butil::lower(p.extension().string()));
+bool has_listed_extension(const std::filesystem::path& p, bool include_videos) {
+    const auto ext = butil::lower(p.extension().string());
+    return include_videos ? butil::contains(kALL_EXTENSIONS, ext) : butil::contains(kIMAGE_EXTENSIONS, ext);
 }
 
 // A sibling paired with what sort_siblings() needs to order it by Size/MTime.
@@ -71,10 +72,11 @@ std::vector<ImageSource> extract_sources(std::vector<SortableSibling>&& items) {
 // `sort`. Size/mtime come straight off directory_iterator's cached stat
 // (the OS has already fetched them to answer is_regular_file()), so this
 // costs no syscalls beyond the old name-only listing.
-std::vector<ImageSource> list_folder_images(const std::filesystem::path& folder, SortMode sort, bool descending) {
+std::vector<ImageSource> list_folder_images(
+    const std::filesystem::path& folder, SortMode sort, bool descending, bool include_videos) {
     std::vector<SortableSibling> items;
     for (auto& entry : std::filesystem::directory_iterator(folder)) {
-        if (!entry.is_regular_file() || !has_image_extension(entry.path()))
+        if (!entry.is_regular_file() || !has_listed_extension(entry.path(), include_videos))
             continue;
         std::error_code sec, mec;
         const auto size  = entry.file_size(sec);
@@ -148,7 +150,8 @@ bool natural_less(std::string_view a, std::string_view b) {
     return a.size() < b.size();
 }
 
-std::optional<DirectoryModel> DirectoryModel::open(const std::filesystem::path& path, SortMode sort, bool descending) {
+std::optional<DirectoryModel> DirectoryModel::open(
+    const std::filesystem::path& path, SortMode sort, bool descending, bool include_videos) {
     DirectoryModel model;
     namespace fs = std::filesystem;
 
@@ -159,6 +162,7 @@ std::optional<DirectoryModel> DirectoryModel::open(const std::filesystem::path& 
     // forever. Detect the fixed point explicitly instead.
     for (fs::path probe = path;; probe = probe.parent_path()) {
         if (archive::is_archive_path(probe) && fs::exists(probe) && !fs::is_directory(probe)) {
+            model.m_root       = probe;
             const auto entries = archive::list_image_entries(probe);
             model.m_siblings   = sorted_archive_siblings(probe, entries, sort, descending);
 
@@ -183,10 +187,12 @@ std::optional<DirectoryModel> DirectoryModel::open(const std::filesystem::path& 
     }
 
     if (fs::is_directory(path)) {
-        model.m_siblings = list_folder_images(path, sort, descending);
+        model.m_root     = path;
+        model.m_siblings = list_folder_images(path, sort, descending, include_videos);
     } else if (fs::exists(path)) {
         const auto folder = path.parent_path().empty() ? fs::path(".") : path.parent_path();
-        model.m_siblings  = list_folder_images(folder, sort, descending);
+        model.m_root      = folder;
+        model.m_siblings  = list_folder_images(folder, sort, descending, include_videos);
     } else {
         butil::log.error("Path does not exist: '{}'", path.string());
         return std::nullopt;

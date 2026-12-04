@@ -28,6 +28,7 @@ inline constexpr std::string_view kSTORE_FILENAME = "config.sqlite3";
 
 inline constexpr std::string_view kSTORE_KEY_BG_COLOR_MODE        = "bg_color_mode";
 inline constexpr std::string_view kSTORE_KEY_FAVORITES            = "favorites";
+inline constexpr std::string_view kSTORE_KEY_LAST_OPEN_DIRECTORY   = "last_open_directory";
 inline constexpr std::string_view kSTORE_KEY_SIDEBAR_VISIBLE      = "sidebar_visible";
 inline constexpr std::string_view kSTORE_KEY_SIDEBAR_WIDTH        = "sidebar_width";
 inline constexpr std::string_view kSTORE_KEY_SIDEBAR_TAB          = "sidebar_tab";
@@ -39,10 +40,13 @@ inline constexpr std::string_view kSTORE_KEY_WINDOW_HEIGHT        = "window_heig
 inline constexpr std::string_view kSTORE_KEY_WINDOW_X             = "window_x";
 inline constexpr std::string_view kSTORE_KEY_WINDOW_Y             = "window_y";
 inline constexpr std::string_view kSTORE_KEY_WINDOW_SCALE         = "window_scale";
+inline constexpr std::string_view kSTORE_KEY_WINDOW_MAXIMIZED     = "window_maximized";
 inline constexpr std::string_view kSTORE_KEY_DARK_MODE            = "dark_mode";
 inline constexpr std::string_view kSTORE_KEY_VIDEO_VOLUME         = "video_volume";
 inline constexpr std::string_view kSTORE_KEY_VIDEO_TIME_REMAINING = "video_time_display_remaining";
 inline constexpr std::string_view kSTORE_KEY_THUMBSTRIP_HEIGHT    = "thumbstrip_height";
+inline constexpr std::string_view kSTORE_KEY_REMEMBER_ZOOM         = "remember_zoom";
+inline constexpr std::string_view kSTORE_KEY_ONLY_IMAGES          = "only_images";
 
 class Store {
 public:

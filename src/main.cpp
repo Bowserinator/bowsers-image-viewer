@@ -93,13 +93,14 @@ int main(int argc, char** argv) {
 
     biv::platform::register_windows_file_associations();
 
+    auto window = AppWindow::create();
     // Wayland/X11 (xdg-compliant WMs, e.g. KWin on KDE) resolve a window's
     // title-bar/taskbar icon by matching this app id against an installed
     // .desktop file's name, then reading that file's Icon= key -- Wayland
     // has no per-window icon API, so without this the title bar falls back
     // to a generic icon. Must match the desktop entry's basename
-    // (share/applications/bowsers_image_viewer.desktop) and be set before
-    // the window is shown.
+    // (share/applications/bowsers_image_viewer.desktop) and be set once the
+    // window exists but before it is shown.
     std::string_view app_id = biv::kAPP_ID;
 #ifdef __linux__
     // A Flatpak names its desktop entry after the Flatpak id instead.
@@ -108,7 +109,6 @@ int main(int argc, char** argv) {
 #endif
     slint::set_xdg_app_id(app_id);
 
-    auto window = AppWindow::create();
     // Same default as ui/theme.slint's Metrics.window-width-default/-height-default
     // (AppController::restore_window_size() overwrites this once it has read
     // a saved size off disk).

@@ -17,14 +17,24 @@
 #include "config.hpp"
 #include "filesystem/directory_model.hpp"
 #include "image/image_document.hpp"
+#include "image/rating.hpp"
 #include "ui/folder_model.hpp"
 #include "ui/gpu_image.hpp"
 #include "ui/image_loader.hpp"
+#include "ui/sidebar/metadata.hpp"
+#include "ui/toast.hpp"
 #include "ui/video_controller.hpp"
 
 namespace biv {
 
 class Store;
+
+// One rating change, kept so it can be undone.
+struct RatingChange {
+    int id = 0;
+    std::filesystem::path path;
+    rating::RatingSnapshot before;
+};
 
 // One open tab. Only the path is kept -- the tab's folder is re-derived from
 // it (same as open_path()) whenever the tab becomes active.
@@ -98,6 +108,7 @@ private:
     [[nodiscard]] std::shared_ptr<const colors::RgbaBuffer> current_view_pixels();
 
     void apply_persisted_state();
+    void remember_open_directory(const std::vector<std::string>& paths);
     void persist_state();
     void sync_widget_color_scheme();
     void set_bg_color_mode(BgColorMode mode);
@@ -106,9 +117,21 @@ private:
     void resort_directory();  // shared by set_sort_mode()/set_sort_descending()
     void sync_folder_sort();  // pushes m_sort_mode/m_sort_descending to the sidebar folder tree
     void toggle_favorite();
+    void set_only_images(bool enabled);
+    void set_metadata_rows(const std::vector<sidebar::MetadataRow>& rows);
+    void rate_current(int stars);
+    void undo_rating_change(int id);
+    void undo_last_rating();
     void set_filter_favorites(bool enabled);
     void rebuild_visible();
-    void apply_favorites_filter();
+    // Re-applies m_visible to what is on screen. `force_reload` reloads the
+    // current image even if it is still visible.
+    void apply_visible_filter(bool force_reload = false);
+    // Re-lists the current folder/archive from disk, keeping the current
+    // image selected when it still exists.
+    void refresh_directory_listing();
+    // Drops everything keyed by sibling index (loader jobs, thumbnails).
+    void invalidate_sibling_caches();
     // Shows the "nothing on screen" viewport label. With `message`, shows that
     // error text instead of the empty-state label (see adopt_directory()).
     void show_empty_state(std::string_view message = {});
@@ -183,11 +206,21 @@ private:
     int m_last_checker_w    = 0;
     int m_last_checker_h    = 0;
 
+    std::unique_ptr<ToastQueue> m_toasts;
+    std::vector<RatingChange> m_rating_history;
+    int m_next_rating_id = 1;
+
     std::unique_ptr<Store> m_store;
+    std::filesystem::path m_last_open_directory;
     std::unordered_set<std::string> m_favorites;
 
-    bool m_filter_favorites   = false;
-    bool m_showing_empty      = false;
+    bool m_remember_zoom              = false;
+    bool m_only_images                = false;
+    bool m_filter_favorites           = false;
+    bool m_showing_empty              = false;
+    bool m_current_file_deleted       = false;
+    bool m_deleted_file_has_successor = false;
+    std::size_t m_deleted_file_position = 0;
     bool m_window_size_ready  = false;
     int m_restore_frames_left = 8;
     float m_saved_window_w    = 0.0f;
@@ -196,6 +229,10 @@ private:
     int m_saved_window_y      = 0;
     bool m_saved_window_pos   = false;
     float m_saved_window_scale = 1.0f;
+    bool m_saved_window_maximized = false;
+    // Ticks left in which a requested maximize may still be pending; the
+    // window system reports the new state asynchronously.
+    int m_maximize_grace_ticks = 0;
     std::vector<std::size_t> m_visible;  // sibling indices currently shown in the strip
 
     // Open tabs; empty means the tab bar is hidden and the app behaves as a

@@ -30,8 +30,9 @@ public:
     //    "archive.zip/entry.png" (siblings = images in the archive)
     // An empty sibling list is a successful open; callers show an empty-state
     // label instead of treating it as a hard failure.
-    static std::optional<DirectoryModel> open(
-        const std::filesystem::path& path, SortMode sort = SortMode::Name, bool descending = false);
+    // With `include_videos` false, video files are left out of a folder listing.
+    static std::optional<DirectoryModel> open(const std::filesystem::path& path, SortMode sort = SortMode::Name,
+        bool descending = false, bool include_videos = true);
 
     // True when the file named by open() actually appears in the sibling
     // list. False when it exists but was filtered out (e.g. an unsupported
@@ -44,6 +45,10 @@ public:
     [[nodiscard]] const std::vector<ImageSource>& siblings() const noexcept { return m_siblings; }
 
     [[nodiscard]] std::size_t current_index() const noexcept { return m_index; }
+
+    // The folder or archive the sibling list was built from; opening it again
+    // re-lists the same siblings.
+    [[nodiscard]] const std::filesystem::path& root() const noexcept { return m_root; }
 
     [[nodiscard]] const ImageSource& current() const { return m_siblings.at(m_index); }
 
@@ -67,6 +72,7 @@ public:
 private:
     DirectoryModel() = default;
 
+    std::filesystem::path m_root;
     std::vector<ImageSource> m_siblings;
     std::size_t m_index = 0;
     bool m_target_found = true;

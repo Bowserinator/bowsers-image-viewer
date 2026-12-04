@@ -463,8 +463,12 @@ struct GpuImageView::Impl {
         pub_tiled  = {};
         source_dirty = source != nullptr;
         ready        = false;
-        if (hooks.availability)
-            hooks.availability(false);
+        // Do not call hooks.availability() here: RenderingTeardown is delivered
+        // from the backend's suspend() while it holds a mutable borrow of the
+        // window adapter. Touching Slint properties would mark the window dirty
+        // and re-enter request_redraw(), panicking with "RefCell already
+        // mutably borrowed". The availability flag only matters while the
+        // window is visible, and setup() re-announces it when rendering resumes.
     }
 
     // ---- Textures ----
@@ -751,7 +755,10 @@ GpuImageView::GpuImageView(slint::Window& window, Hooks hooks) : m_impl(std::mak
 }
 
 GpuImageView::~GpuImageView() {
-    // The render callback can outlive this object; stop it reaching the caller.
+    // Remove the callback before the window begins tearing down its renderer.
+    if (m_impl->window)
+        m_impl->window->set_rendering_notifier(
+            [](slint::RenderingState, slint::GraphicsAPI) {});
     m_impl->hooks  = {};
     m_impl->window = nullptr;
 }

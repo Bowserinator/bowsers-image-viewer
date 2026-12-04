@@ -179,6 +179,8 @@ endif()
 add_executable(bowsers_image_viewer
     src/main.cpp
     src/ui/app.cpp
+    src/ui/toast.cpp
+    src/image/rating.cpp
     src/ui/folder_model.cpp
     src/ui/image_loader.cpp
     src/ui/gl_api.cpp

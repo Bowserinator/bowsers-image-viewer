@@ -2,7 +2,7 @@
 // Left-hand panel with a tab bar: [View] [Metadata] [Folder].
 import { Palette, Metrics, SidebarTab } from "../theme.slint";
 import { ChannelMode, ImageOpsPage } from "pages/image_ops_page.slint";
-import { MetadataPage } from "pages/metadata_page.slint";
+import { MetadataPage, MetaItem } from "pages/metadata_page.slint";
 import { FolderPage, FolderRow } from "pages/folder_page.slint";
 
 component TabButton inherits Rectangle {
@@ -35,20 +35,9 @@ component TabButton inherits Rectangle {
 
 export component Sidebar inherits Rectangle {
     cache-rendering-hint: true;
-    in property <string> filename;
-    in property <string> file-path;
-    in property <string> file-dimensions;
-    in property <string> file-aspect-ratio;
-    in property <string> file-size;
-    in property <string> file-format;
-    in property <string> file-encoding;
-    in property <string> exif-camera;
-    in property <string> exif-date;
-    in property <string> exif-exposure;
-    in property <string> exif-aperture;
-    in property <string> exif-iso;
-    in property <string> exif-focal;
-    in property <string> exif-gps;
+    in property <[MetaItem]> metadata-rows: [];
+    in property <int> metadata-label-chars: 0;
+    in property <string> encoding: "";
     in-out property <SidebarTab> active-tab: SidebarTab.metadata;
     in-out property <ChannelMode> channel-mode: ChannelMode.rgb;
     in-out property <bool> heatmap-enabled: false;
@@ -107,20 +96,9 @@ export component Sidebar inherits Rectangle {
         }
         if root.active-tab == SidebarTab.metadata : MetadataPage {
             vertical-stretch: 1;
-            filename: root.filename;
-            path: root.file-path;
-            dimensions: root.file-dimensions;
-            aspect-ratio: root.file-aspect-ratio;
-            size: root.file-size;
-            format: root.file-format;
-            encoding: root.file-encoding;
-            exif-camera: root.exif-camera;
-            exif-date: root.exif-date;
-            exif-exposure: root.exif-exposure;
-            exif-aperture: root.exif-aperture;
-            exif-iso: root.exif-iso;
-            exif-focal: root.exif-focal;
-            exif-gps: root.exif-gps;
+            rows: root.metadata-rows;
+            widest-label-chars: root.metadata-label-chars;
+            encoding: root.encoding;
         }
         if root.active-tab == SidebarTab.folder : FolderPage {
             vertical-stretch: 1;

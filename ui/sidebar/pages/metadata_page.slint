@@ -1,77 +1,114 @@
 // metadata_page.slint
-// Read-only image metadata shown in the sidebar's "Metadata" tab.
-// Rows are packed at the top of the panel; empty EXIF rows are hidden.
+import { ScrollView } from "std-widgets.slint";
 import { Palette, Metrics } from "../../theme.slint";
+import { Icons } from "../../icons.slint";
+
+export struct MetaItem {
+    // 0 = section header, 1 = text row, 2 = star rating row
+    kind: int,
+    label: string,
+    value: string,
+    stars: int,
+}
+
+component MetaHeader inherits Rectangle {
+    in property <string> text;
+    height: Metrics.metadata-row-height + Metrics.spacing-sm;
+
+    Text {
+        text: root.text;
+        color: Palette.fg-muted;
+        font-size: Metrics.font-size-xs;
+        font-weight: 700;
+        letter-spacing: 0.8px;
+        x: Metrics.spacing-md;
+        y: parent.height - self.height - 1px;
+        width: parent.width - 2 * Metrics.spacing-md;
+        overflow: elide;
+    }
+}
 
 component MetaRow inherits Rectangle {
     in property <string> label;
     in property <string> value;
+    in property <int> stars: -1;
+    // Shared label column width, computed once by the page (see below).
+    in property <length> label-width: 0px;
 
     height: Metrics.metadata-row-height;
 
     HorizontalLayout {
         padding-left: Metrics.spacing-md;
         padding-right: Metrics.spacing-md;
-        spacing: 0px;
+        spacing: 10px;
         alignment: start;
 
         Text {
             text: root.label;
             color: Palette.fg-muted;
             font-size: Metrics.font-size-sm;
-            vertical-alignment: top;
+            vertical-alignment: center;
             horizontal-alignment: left;
-            width: 48px;
+            width: root.label-width;
+            overflow: elide;
         }
-        Text {
+        if root.stars < 0 : Text {
             text: root.value;
             color: Palette.fg-primary;
             font-size: Metrics.font-size-sm;
-            vertical-alignment: top;
+            vertical-alignment: center;
             horizontal-alignment: left;
             horizontal-stretch: 1;
             overflow: elide;
+        }
+        if root.stars >= 0 : HorizontalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
+            for i in 5 : Rectangle {
+                width: Metrics.font-size-sm + 3px;
+                Image {
+                    source: i < root.stars ? Icons.star-filled : Icons.star;
+                    width: Metrics.font-size-sm + 1px;
+                    height: Metrics.font-size-sm + 1px;
+                    y: (parent.height - self.height) / 2;
+                    colorize: Palette.fg-primary;
+                }
+            }
         }
     }
 }
 
 export component MetadataPage inherits Rectangle {
-    in property <string> filename: "";
-    in property <string> path: "";
-    in property <string> dimensions: "";
-    in property <string> aspect-ratio: "";
-    in property <string> size: "";
-    in property <string> format: "";
+    in property <[MetaItem]> rows: [];
+    // Video stream details, which arrive after the rest of the metadata.
     in property <string> encoding: "";
-    in property <string> source: "File";
-    in property <string> exif-camera: "";
-    in property <string> exif-date: "";
-    in property <string> exif-exposure: "";
-    in property <string> exif-aperture: "";
-    in property <string> exif-iso: "";
-    in property <string> exif-focal: "";
-    in property <string> exif-gps: "";
+    in property <int> widest-label-chars: 0;
 
-    VerticalLayout {
-        padding-top: Metrics.spacing-sm;
-        spacing: 1px;
-        alignment: start;  // pack rows at the top
+    property <length> label-column-width: max(
+        self.width * 0.3,
+        Metrics.font-size-sm * (root.widest-label-chars * 0.62)
+    );
 
-        MetaRow { label: "Name";       value: root.filename; }
-        MetaRow { label: "Path";       value: root.path; }
-        MetaRow { label: "Dims";      value: root.dimensions; }
-        MetaRow { label: "Aspect";    value: root.aspect-ratio; }
-        MetaRow { label: "Size";       value: root.size; }
-        MetaRow { label: "Format";     value: root.format; }
-        if root.encoding != "" : MetaRow { label: "Encoding"; value: root.encoding; }
-        MetaRow { label: "Source";     value: root.source; }
+    ScrollView {
+        width: 100%;
+        height: parent.height;
 
-        if root.exif-camera != "" : MetaRow { label: "Camera";   value: root.exif-camera; }
-        if root.exif-date != "" : MetaRow { label: "Date";     value: root.exif-date; }
-        if root.exif-exposure != "" : MetaRow { label: "Exposure"; value: root.exif-exposure; }
-        if root.exif-aperture != "" : MetaRow { label: "Aperture"; value: root.exif-aperture; }
-        if root.exif-iso != "" : MetaRow { label: "ISO";      value: root.exif-iso; }
-        if root.exif-focal != "" : MetaRow { label: "Focal";    value: root.exif-focal; }
-        if root.exif-gps != "" : MetaRow { label: "GPS";      value: root.exif-gps; }
+        VerticalLayout {
+            alignment: start;
+            spacing: 0;
+
+            for item[i] in root.rows : Rectangle {
+                height: item.kind == 0 ? Metrics.metadata-row-height + Metrics.spacing-sm : Metrics.metadata-row-height;
+                if item.kind == 0 : MetaHeader { text: item.label; }
+                if item.kind == 1 : MetaRow { label: item.label; value: item.value; label-width: root.label-column-width; }
+                if item.kind == 2 : MetaRow { label: item.label; stars: item.stars; label-width: root.label-column-width; }
+            }
+            if root.encoding != "" : MetaRow {
+                height: Metrics.metadata-row-height;
+                label: "Encoding";
+                value: root.encoding;
+                label-width: root.label-column-width;
+            }
+        }
     }
 }

@@ -1,0 +1,140 @@
+// toast.slint
+// Transient notifications stacked in the bottom-right corner. The model is
+// owned by the application; each toast removes itself (via `expired`) once
+// it has faded out.
+import { Palette, Metrics } from "../theme.slint";
+import { Icons } from "../icons.slint";
+
+export struct ToastEntry {
+    id: int,
+    text: string,
+    // 0 = info, 1 = success, 2 = error.
+    kind: int,
+    // 1..5 shows "<text> <filled stars> / <empty stars>"; 0 shows text only.
+    rating: int,
+    // Label of the optional action button; empty hides it.
+    action-text: string,
+    // How long the toast stays before fading out; 0 uses the default.
+    duration-ms: int,
+}
+
+component ToastStar inherits Rectangle {
+    in property <bool> filled;
+    in property <color> tint;
+    width: 14px;
+
+    Image {
+        source: root.filled ? Icons.star-filled : Icons.star;
+        width: 14px;
+        height: 14px;
+        y: (parent.height - self.height) / 2;
+        colorize: root.tint;
+    }
+}
+
+component Toast inherits Rectangle {
+    in property <ToastEntry> entry;
+    callback action();
+    callback expired();
+
+    property <bool> shown: false;
+    property <bool> leaving: false;
+    property <duration> fade: 180ms;
+    property <color> toast-bg: root.entry.kind == 1 ? Palette.toast-success-bg
+        : root.entry.kind == 2 ? Palette.toast-error-bg : Palette.toast-info-bg;
+    property <color> toast-fg: root.entry.kind == 1 ? Palette.toast-success-fg
+        : root.entry.kind == 2 ? Palette.toast-error-fg : Palette.toast-info-fg;
+
+    height: 30px;
+    width: body.preferred-width;
+    horizontal-stretch: 0;
+
+    // Starts hidden for one frame so the fade-in/move-up actually animates.
+    Timer {
+        interval: 16ms;
+        running: !root.shown;
+        triggered => { root.shown = true; }
+    }
+    Timer {
+        interval: root.entry.duration-ms > 0 ? 1ms * root.entry.duration-ms : 1500ms;
+        running: !root.leaving;
+        triggered => { root.leaving = true; }
+    }
+    Timer {
+        interval: root.fade + 40ms;
+        running: root.leaving;
+        triggered => { root.expired(); }
+    }
+
+    body := Rectangle {
+        y: root.shown ? 0px : 12px;
+        height: 30px;
+        opacity: root.shown && !root.leaving ? 1.0 : 0.0;
+        background: root.toast-bg;
+        border-width: Metrics.border-width;
+        border-color: root.toast-bg;
+        animate y { duration: root.fade; easing: ease-out; }
+        animate opacity { duration: root.fade; easing: ease-out; }
+
+        HorizontalLayout {
+            padding-left: Metrics.spacing-md;
+            padding-right: Metrics.spacing-md;
+            spacing: Metrics.spacing-xs;
+
+            Text {
+                text: root.entry.text;
+                color: root.toast-fg;
+                font-size: Metrics.font-size-md;
+                vertical-alignment: center;
+            }
+            for i in root.entry.rating: ToastStar {
+                filled: true;
+                tint: root.toast-fg;
+            }
+            for i in root.entry.rating > 0 ? 5 - root.entry.rating : 0: ToastStar {
+                filled: false;
+                tint: root.toast-fg;
+            }
+            Rectangle {
+                width: root.entry.action-text != "" && root.entry.rating > 0 ? Metrics.spacing-lg : 0px;
+            }
+            if root.entry.action-text != "": Rectangle {
+                width: action-label.preferred-width + 2 * Metrics.spacing-sm;
+                background: action-touch.has-hover ? root.toast-fg.with-alpha(0.12) : transparent;
+                action-label := Text {
+                    text: root.entry.action-text;
+                    color: root.toast-fg;
+                    font-size: Metrics.font-size-sm;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                action-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.action(); }
+                }
+            }
+        }
+    }
+}
+
+export component ToastHost inherits Rectangle {
+    in property <[ToastEntry]> toasts;
+    callback action(int);
+    callback expired(int);
+
+    VerticalLayout {
+        alignment: end;
+        spacing: Metrics.spacing-xs;
+        padding: Metrics.spacing-md;
+
+        for t in root.toasts: HorizontalLayout {
+            alignment: end;
+            Toast {
+                entry: t;
+                action => { root.action(t.id); }
+                expired => { root.expired(t.id); }
+            }
+        }
+    }
+}

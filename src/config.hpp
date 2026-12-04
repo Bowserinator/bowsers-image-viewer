@@ -173,6 +173,8 @@ inline constexpr std::uintmax_t kMAX_IMAGE_FILE_BYTES     = std::uintmax_t{1} <<
 // `global<Metrics>()` at startup (m_default_window_w/h, m_min_window_w/h,
 // m_sidebar_width_min/max) rather than redefining them here.
 inline constexpr int kUI_TIMER_MS             = 25;
+// UI ticks to wait for a requested maximize to take effect (about one second).
+inline constexpr int kMAXIMIZE_GRACE_TICKS    = 40;
 inline constexpr int kPIXEL_PERFECT_THRESHOLD = 256;
 
 // ---- Zoomed-out rendering ----
