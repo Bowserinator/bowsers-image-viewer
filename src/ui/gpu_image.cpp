@@ -11,6 +11,8 @@
 #include "butil/log.hpp"
 #include "config.hpp"
 #include "ui/gl_api.hpp"
+#include "ui/gl_program.hpp"
+#include "ui/gpu_filters.hpp"
 
 namespace biv {
 
@@ -26,20 +28,9 @@ constexpr g::GLenum kUNPACK_SKIP_PIXELS_ENUM = 0x0CF4;
 // drawing never loses its texture mid-frame.
 constexpr std::uint64_t kRETIRE_FRAMES = 2;
 
-constexpr const char* kVERTEX_SOURCE = R"(#version 100
-attribute vec2 a_pos;
-void main() {
-    gl_Position = vec4(a_pos, 0.0, 1.0);
-}
-)";
-
-constexpr const char* kFRAGMENT_PRELUDE = R"(#version 100
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-)";
+using g::kFRAGMENT_PRELUDE;
+using g::kQUAD_VERTEX_SOURCE;
+using g::Program;
 
 // One separable pass of a Catmull-Rom resample, scaled by the shrink factor
 // like stb_image_resize2 does, with alpha-weighted averaging.
@@ -136,18 +127,6 @@ struct Tex {
     g::GLint filter   = 0;
 };
 
-struct Program {
-    g::GLuint id = 0;
-    std::vector<std::pair<std::string, g::GLint>> uniforms;
-
-    [[nodiscard]] g::GLint at(std::string_view name) const {
-        for (const auto& [n, loc] : uniforms)
-            if (n == name)
-                return loc;
-        return -1;
-    }
-};
-
 struct TileKey {
     g::GLuint tile_id    = 0;
     std::uint64_t content = 0;
@@ -166,6 +145,14 @@ struct FilterKey {
     int w                 = 0;
     int h                 = 0;
     bool operator==(const FilterKey&) const = default;
+};
+
+struct FxKey {
+    std::uint64_t src = 0;
+    channel::Mode mode = channel::Mode::RGB;
+    bool heatmap       = false;
+    channel::Params params;
+    bool operator==(const FxKey&) const = default;
 };
 
 struct Published {
@@ -202,7 +189,18 @@ struct GpuImageView::Impl {
     std::uint64_t src_gen     = 0;  // bumped when the source pixels change
     std::uint64_t content_gen = 0;  // bumped when the texture the tiles come from changes
 
+    GpuFilters filters;
+    bool filters_ready = false;
+    channel::Mode mode = channel::Mode::RGB;
+    channel::Params params;
+    bool heatmap       = false;
+    bool warned_unsupported = false;
+    std::uint64_t base_gen  = 0;  // bumped when the texture everything is drawn from changes
+    FxKey fx_key;
+    std::function<void(std::shared_ptr<const colors::RgbaBuffer>)> pending_read;
+
     Tex src;
+    Tex fx;  // `src` with the analysis view applied
     Tex mid;
     Tex filtered;
     Tex tiled;
@@ -316,55 +314,7 @@ struct GpuImageView::Impl {
 
     bool compile(const std::string& vs, const std::string& fs, const std::vector<const char*>& uniform_names,
         Program& out, g::GLint& attrib) {
-        const auto build = [&](g::GLenum type, const std::string& text) -> g::GLuint {
-            const g::GLuint shader = gl.CreateShader(type);
-            const char* ptr        = text.c_str();
-            gl.ShaderSource(shader, 1, &ptr, nullptr);
-            gl.CompileShader(shader);
-            g::GLint ok = 0;
-            gl.GetShaderiv(shader, g::kCOMPILE_STATUS, &ok);
-            if (!ok) {
-                g::GLint len = 0;
-                gl.GetShaderiv(shader, g::kINFO_LOG_LENGTH, &len);
-                std::string log(static_cast<std::size_t>(std::max(len, 1)), '\0');
-                gl.GetShaderInfoLog(shader, len, nullptr, log.data());
-                butil::log.warn("GPU shader failed to compile: {}", log.c_str());
-                gl.DeleteShader(shader);
-                return 0;
-            }
-            return shader;
-        };
-
-        const g::GLuint v = build(g::kVERTEX_SHADER, vs);
-        const g::GLuint f = build(g::kFRAGMENT_SHADER, fs);
-        if (!v || !f) {
-            if (v)
-                gl.DeleteShader(v);
-            if (f)
-                gl.DeleteShader(f);
-            return false;
-        }
-        const g::GLuint program = gl.CreateProgram();
-        gl.AttachShader(program, v);
-        gl.AttachShader(program, f);
-        gl.LinkProgram(program);
-        gl.DetachShader(program, v);
-        gl.DetachShader(program, f);
-        gl.DeleteShader(v);
-        gl.DeleteShader(f);
-        g::GLint linked = 0;
-        gl.GetProgramiv(program, g::kLINK_STATUS, &linked);
-        if (!linked) {
-            butil::log.warn("GPU shader failed to link");
-            gl.DeleteProgram(program);
-            return false;
-        }
-        out.id = program;
-        out.uniforms.clear();
-        for (const char* name : uniform_names)
-            out.uniforms.emplace_back(name, gl.GetUniformLocation(program, name));
-        attrib = gl.GetAttribLocation(program, "a_pos");
-        return attrib >= 0;
+        return g::compile_program(gl, vs, fs, uniform_names, out, attrib);
     }
 
     [[nodiscard]] bool probe_half_targets() {
@@ -406,9 +356,9 @@ struct GpuImageView::Impl {
         {
             // Compile with Slint's state intact; the guard also needs the VAO below.
             const StateGuard guard(*this, -1);
-            if (!compile(kVERTEX_SOURCE, resample_fs, {"u_src", "u_axis", "u_in_size", "u_out_len", "u_premultiply", "u_finish"},
+            if (!compile(kQUAD_VERTEX_SOURCE, resample_fs, {"u_src", "u_axis", "u_in_size", "u_out_len", "u_premultiply", "u_finish"},
                     resample, attrib_resample) ||
-                !compile(kVERTEX_SOURCE, tile_fs,
+                !compile(kQUAD_VERTEX_SOURCE, tile_fs,
                     {"u_tile", "u_tile_size", "u_img_size", "u_map", "u_offset", "u_nearest", "u_grid"}, tile,
                     attrib_tile))
                 return fail("shader build failed");
@@ -425,6 +375,15 @@ struct GpuImageView::Impl {
             gl.BufferData(g::kARRAY_BUFFER, sizeof(kQUAD), kQUAD.data(), g::kSTATIC_DRAW);
             gl.GenFramebuffers(1, &fbo);
             half_targets = probe_half_targets();
+            filters_ready = filters.setup({&gl, fbo, vbo, half_targets});
+            if (filters_ready && filters.attrib() != attrib_resample) {
+                filters.teardown();
+                filters_ready = false;
+            }
+            if (!filters_ready) {
+                filters.teardown();
+                butil::log.warn("GPU analysis views unavailable; images are shown unmodified");
+            }
         }
 
         ready = true;
@@ -436,7 +395,8 @@ struct GpuImageView::Impl {
 
     void teardown() {
         if (ready) {
-            for (Tex* t : {&src, &mid, &filtered, &tiled})
+            filters.teardown();
+            for (Tex* t : {&src, &fx, &mid, &filtered, &tiled})
                 destroy(*t);
             for (const auto& [id, frame] : retired) {
                 (void)frame;
@@ -459,6 +419,8 @@ struct GpuImageView::Impl {
         vbo = vao = fbo = 0;
         filter_key = {};
         tile_key   = {};
+        fx_key     = {};
+        filters_ready = false;
         pub_image  = {};
         pub_tiled  = {};
         source_dirty = source != nullptr;
@@ -571,12 +533,12 @@ struct GpuImageView::Impl {
         draw_quad();
     }
 
-    bool render_filtered(int w, int h) {
-        if (!allocate(mid, w, src.h, half_targets, nullptr) || !allocate(filtered, w, h, false, nullptr))
+    bool render_filtered(Tex& from, int w, int h) {
+        if (!allocate(mid, w, from.h, half_targets, nullptr) || !allocate(filtered, w, h, false, nullptr))
             return false;
-        set_filter(src, g::kNEAREST);
+        set_filter(from, g::kNEAREST);
         set_filter(mid, g::kNEAREST);
-        resample_pass(src, mid, true, true);
+        resample_pass(from, mid, true, true);
         resample_pass(mid, filtered, false, false);
         return true;
     }
@@ -619,6 +581,8 @@ struct GpuImageView::Impl {
     // ---- Per-frame work ----
 
     void release_derived() {
+        retire(fx);
+        fx_key = {};
         retire(mid);
         retire(filtered);
         retire(tiled);
@@ -648,6 +612,7 @@ struct GpuImageView::Impl {
         if (!allocate(src, source->width, source->height, false, source->pixels.data()))
             return reject_source();
         ++src_gen;
+        ++base_gen;
         ++content_gen;
         filter_key = {};
         tile_key   = {};
@@ -656,6 +621,30 @@ struct GpuImageView::Impl {
     static slint::Image to_image(const Tex& t) {
         return slint::Image::create_from_borrowed_gl_2d_rgba_texture(
             t.id, slint::Size<std::uint32_t>{static_cast<std::uint32_t>(t.w), static_cast<std::uint32_t>(t.h)});
+    }
+
+    bool effect_active() const { return mode != channel::Mode::RGB || heatmap; }
+
+    // Completes a read_filtered() request: the effect's pixels if `base` is
+    // them, nullptr if the plain image is what is being shown.
+    void answer_pending_read(const Tex* base) {
+        if (!pending_read)
+            return;
+        auto done = std::exchange(pending_read, nullptr);
+        if (base != &fx || !fx.id)
+            return done(nullptr);
+        auto buf    = std::make_shared<colors::RgbaBuffer>();
+        buf->width  = fx.w;
+        buf->height = fx.h;
+        buf->pixels.resize(buf->pixel_count() * kBYTES_PER_PIXEL);
+        gl.BindFramebuffer(g::kFRAMEBUFFER, fbo);
+        gl.FramebufferTexture2D(g::kFRAMEBUFFER, g::kCOLOR_ATTACHMENT0, g::kTEXTURE_2D, fx.id, 0);
+        if (gl.CheckFramebufferStatus(g::kFRAMEBUFFER) != g::kFRAMEBUFFER_COMPLETE)
+            return done(nullptr);
+        gl.PixelStorei(g::kPACK_ALIGNMENT, 1);
+        gl.ReadPixels(0, 0, fx.w, fx.h, g::kRGBA, g::kUNSIGNED_BYTE, buf->pixels.data());
+        gl.PixelStorei(g::kPACK_ALIGNMENT, 4);
+        done(std::move(buf));
     }
 
     void frame() {
@@ -673,11 +662,43 @@ struct GpuImageView::Impl {
         in.image_w = src.w;
         in.image_h = src.h;
 
-        Tex* shown = &src;
+        Tex* base = &src;
+        if (effect_active() && filters_ready && filters.supports(mode)) {
+            const FxKey key{src_gen, mode, heatmap, params};
+            if (!fx.id || key != fx_key) {
+                set_filter(src, g::kNEAREST);
+                if (allocate(fx, src.w, src.h, false, nullptr) &&
+                    filters.render(src.id, src.w, src.h, mode, params, heatmap, fx.id)) {
+                    fx_key = key;
+                } else {
+                    butil::log.warn("GPU analysis view failed; showing the image unmodified");
+                    retire(fx);
+                    fx_key = {};
+                }
+                ++base_gen;
+                ++content_gen;
+            }
+            if (fx.id)
+                base = &fx;
+        } else {
+            if (effect_active() && !warned_unsupported) {
+                warned_unsupported = true;
+                butil::log.warn("this GPU cannot run the selected analysis view; showing the image unmodified");
+            }
+            if (fx.id) {
+                retire(fx);
+                fx_key = {};
+                ++base_gen;
+                ++content_gen;
+            }
+        }
+        answer_pending_read(base);
+
+        Tex* shown = base;
         if (const auto size = view::filtered_size(in)) {
-            const FilterKey key{src_gen, size->first, size->second};
+            const FilterKey key{base_gen, size->first, size->second};
             if (!filtered.id || key != filter_key) {
-                if (render_filtered(size->first, size->second)) {
+                if (render_filtered(*base, size->first, size->second)) {
                     filter_key = key;
                     ++content_gen;
                 } else {
@@ -765,6 +786,31 @@ GpuImageView::~GpuImageView() {
 
 bool GpuImageView::usable() const {
     return !m_impl->failed;
+}
+
+void GpuImageView::set_effect(channel::Mode mode, bool heatmap, const channel::Params& params) {
+    auto& impl = *m_impl;
+    if (impl.mode == mode && impl.heatmap == heatmap && impl.params == params)
+        return;
+    impl.mode               = mode;
+    impl.heatmap            = heatmap;
+    impl.params             = params;
+    impl.warned_unsupported = false;
+    if (impl.window)
+        impl.window->request_redraw();
+}
+
+void GpuImageView::read_filtered(std::function<void(std::shared_ptr<const colors::RgbaBuffer>)> done) {
+    auto& impl = *m_impl;
+    if (!impl.ready || !impl.src.id || !impl.effect_active()) {
+        done(nullptr);
+        return;
+    }
+    if (impl.pending_read)
+        impl.pending_read(nullptr);
+    impl.pending_read = std::move(done);
+    if (impl.window)
+        impl.window->request_redraw();
 }
 
 void GpuImageView::set_source(std::shared_ptr<const colors::RgbaBuffer> pixels) {

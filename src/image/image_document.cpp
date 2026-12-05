@@ -18,8 +18,10 @@ bool is_svg_source(const ImageSource& source) {
             using T = std::decay_t<decltype(s)>;
             if constexpr (std::is_same_v<T, FileSource>)
                 return path_to_utf8(s.path.extension());
-            else
+            else if constexpr (std::is_same_v<T, ArchiveSource>)
                 return std::filesystem::path(s.entry_name).extension().string();
+            else
+                return (void)s, std::string();
         },
         source);
     return butil::lower(ext) == ".svg";
@@ -40,23 +42,6 @@ std::optional<ImageDocument> ImageDocument::load(ImageSource source) {
         return std::nullopt;
     }
     return ImageDocument(std::move(source), std::move(*decoded));
-}
-
-const colors::RgbaBuffer& ImageDocument::view(channel::Mode mode) {
-    // The document keeps the buffer alive (original or cache slot), so the
-    // reference stays valid for as long as the document does.
-    return *view_shared(mode);
-}
-
-std::shared_ptr<const colors::RgbaBuffer> ImageDocument::view_shared(channel::Mode mode) {
-    if (mode == channel::Mode::RGB)
-        return m_original;
-
-    if (!m_spare || m_spare_mode != mode) {
-        m_spare_mode = mode;
-        m_spare      = std::make_shared<const colors::RgbaBuffer>(channel::apply(*m_original, mode));
-    }
-    return m_spare;
 }
 
 }  // namespace biv

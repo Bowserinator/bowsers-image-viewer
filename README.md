@@ -14,12 +14,14 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - Prev/Next + thumbstrip navigation across a folder **or an archive**
   (`.zip`/`.rar`/`.cbz`/`.cbr`)
 - Respects Windows Explorer's folder sort order
-- Tabs — open multiple images in one window
+- Tabs — open multiple images in one window, with browser-style shortcuts
+- Touch screen support: pinch to zoom, drag to pan
 - Zoom, thumbnails, sort, tree sidebar, rotate/flip, view metadata
 - Black/white/'transparent' background color toggle
 - Quick copy to clipboard
 - Dark + light mode
 - Saves last window size + position + monitor
+- Localization in 16 languages! *AI (follows the system language, or set `BIV_LANGUAGE`, e.g. `BIV_LANGUAGE=ja`)
 
 ## Features (For Nerds)
 
@@ -33,6 +35,7 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
     - Toggle between interpolated & pixel-perfect rendering (with optional pixel grid).
 - GPU resampling: zoomed-out images are Catmull-Rom filtered on the GPU.
 - Tile image: repeat the image endlessly in every direction (useful for tiling textures).
+- Hover info: coordinates, RGBA, HCL and hex color of the pixel under the cursor.
 
 ## Keyboard Shortcuts
 
@@ -40,6 +43,7 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - `Home` / `End` — first / last image
 - `Ctrl+O` — open
 - `Ctrl+C` — copy image to clipboard
+- `Ctrl+V` — paste an image from the clipboard into a new tab
 - `Ctrl+P` — print
 - `f` or `Esc` or `Ctrl+0` — fit to window
 - `1` — RGB channel view
@@ -48,7 +52,8 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - `4` — Saturation + Hue channel view
 - `5` — Adaptive binaration
 - `h` — toggle heatmap
-- `Shift+1` … `Shift+5` — rate the current image 1–5 stars
+- `d` — toggle hover info (pixel coordinates and color under the cursor)
+- `Shift+1` … `Shift+5` — rate the current JPEG 1–5 stars
 - `Ctrl+Z` — undo the last rating change
 - `Ctrl+,` / `Ctrl+.` — rotate left / rotate right
 - `r` / `Shift+R` — rotate right / rotate left
@@ -56,6 +61,15 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - `Ctrl+Shift+F` — flip vertical
 - `Space` — play/pause video
 - `,` / `.` — previous / next video frame
+
+**Tabs:**
+
+- `Ctrl+T` — open a file in a new tab
+- `Ctrl+W` / `Ctrl+F4` — close the current tab
+- `Ctrl+Shift+T` — reopen the last closed tab
+- `Ctrl+Tab` / `Ctrl+Shift+Tab` — next / previous tab (also `Ctrl+PageDown` / `Ctrl+PageUp`)
+- `Ctrl+1` … `Ctrl+8` — go to that tab; `Ctrl+9` — go to the last tab
+- `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` — move the current tab left / right
 
 ## Build
 
@@ -69,7 +83,7 @@ turn the matching flag off with `-DBIV_ENABLE_<FEATURE>=OFF`:
 
 | Library | Feature | Disable with |
 |---|---|---|
-| `libexif` | metadata panel (always required) | — |
+| `exiv2` (built with XMP support) | metadata panel and star ratings (always required) | — |
 | `libarchive` | ZIP/RAR/CBZ/CBR archives | `-DBIV_ENABLE_ARCHIVES=OFF` |
 | `libavif` | AVIF decoding | `-DBIV_ENABLE_AVIF=OFF` |
 | `libwebp` + `libwebpdemux` | WebP decoding | `-DBIV_ENABLE_WEBP=OFF` |
@@ -81,16 +95,16 @@ faster, and without them thumbnails fall back to a full-size stb_image decode.
 
 ```sh
 # Debian/Ubuntu
-sudo apt install cmake g++ rustc pkg-config libexif-dev libarchive-dev \
+sudo apt install cmake g++ rustc pkg-config libexiv2-dev libarchive-dev \
     libavif-dev libwebp-dev libjxl-dev libjpeg-dev libpng-dev \
     libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev
 
 # Fedora
-sudo dnf install cmake gcc-c++ rust pkgconf libexif-devel libarchive-devel \
+sudo dnf install cmake gcc-c++ rust pkgconf exiv2-devel libarchive-devel \
     libavif-devel libwebp-devel libjxl-devel libjpeg-turbo-devel libpng-devel ffmpeg-devel
 
 # macOS
-brew install cmake rust pkg-config libexif libarchive libavif libwebp \
+brew install cmake rust pkg-config exiv2 libarchive libavif libwebp \
     jpeg-xl ffmpeg libjpeg-turbo libpng
 ```
 

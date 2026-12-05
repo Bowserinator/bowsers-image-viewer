@@ -15,17 +15,17 @@
 
 #include "app.h"  // generated from ui/app.slint
 #include "core/source.hpp"
-#include "processing/channel_ops.hpp"
+#include "util/color.hpp"
 
 namespace biv {
 
 class VideoController {
 public:
-    // Receives each frame of a playing animated GIF/WebP. Without one the
-    // frames are put straight into the window.
+    // Receives each frame of a playing video or animated GIF/WebP. Without
+    // one the frames are put straight into the window.
     using FrameSink = std::function<void(std::shared_ptr<const colors::RgbaBuffer>)>;
 
-    explicit VideoController(slint::ComponentHandle<AppWindow> window, FrameSink animation_sink = {});
+    explicit VideoController(slint::ComponentHandle<AppWindow> window, FrameSink frame_sink = {});
     ~VideoController();
 
     VideoController(const VideoController&)            = delete;
@@ -54,11 +54,6 @@ public:
     // by the caller via the store.
     [[nodiscard]] bool time_display_remaining() const;
     void set_time_display_remaining(bool remaining);
-
-    // Channel/analysis mode and heatmap applied to every displayed frame.
-    // Returns true if a live video frame is on screen and was re-rendered with
-    // the new settings (so the caller must not paint its still image over it).
-    bool set_view(channel::Mode mode, bool heatmap);
 
 private:
     struct Impl;

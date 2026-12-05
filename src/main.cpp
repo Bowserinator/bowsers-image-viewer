@@ -8,7 +8,18 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#    ifndef WIN32_LEAN_AND_MEAN
+#        define WIN32_LEAN_AND_MEAN
+#    endif
+#    ifndef NOMINMAX
+#        define NOMINMAX
+#    endif
+#    include <windows.h>
+#endif
 
 #include "config.hpp"
 #include "platform/windows_argv.hpp"
@@ -17,6 +28,64 @@
 #include "ui/app.hpp"
 #include "util/color.hpp"
 #include "util/file.hpp"
+
+namespace {
+
+// Chinese locales map onto the script-based translations
+// (zh_Hant_TW, zh_HK -> zh_TW; zh_Hans_CN, zh_SG, zh -> zh_CN).
+std::string normalize_chinese(std::string language) {
+    if (language != "zh" && !language.starts_with("zh_"))
+        return language;
+    const bool traditional = language.contains("Hant") || language.ends_with("_TW") ||
+                             language.ends_with("_HK") || language.ends_with("_MO");
+    return traditional ? "zh_TW" : "zh_CN";
+}
+
+// Language names to try for the user's locale, most specific first
+// ("de_DE", then "de"), matching the folder names under translations/.
+// BIV_LANGUAGE overrides the system setting.
+std::vector<std::string> language_candidates() {
+    std::string raw;
+    if (const char* forced = std::getenv("BIV_LANGUAGE"); forced && *forced) {
+        raw = forced;
+    } else {
+#ifdef _WIN32
+        wchar_t name[LOCALE_NAME_MAX_LENGTH] = {};
+        if (GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH) > 0)
+            for (const wchar_t* c = name; *c; ++c)
+                raw += static_cast<char>(*c);
+#else
+        for (const char* var : {"LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"}) {
+            const char* value = std::getenv(var);
+            if (value && *value) {
+                raw = value;
+                break;
+            }
+        }
+#endif
+    }
+    // "de_DE.UTF-8@euro", "de-DE" or "de:en" -> "de_DE"
+    raw = raw.substr(0, raw.find_first_of(":.@"));
+    std::ranges::replace(raw, '-', '_');
+    if (raw.empty() || raw == "C" || raw == "POSIX")
+        return {};
+    raw = normalize_chinese(std::move(raw));
+    std::vector<std::string> out{raw};
+    if (const auto sep = raw.find('_'); sep != std::string::npos)
+        out.push_back(raw.substr(0, sep));
+    // Only Brazilian Portuguese is bundled; it still beats falling back to English.
+    if (out.back() == "pt")
+        out.push_back("pt_BR");
+    return out;
+}
+
+void select_ui_language() {
+    for (const auto& language : language_candidates())
+        if (slint::select_bundled_translation(language))
+            return;
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
     // GUI-subsystem Windows build: reconnect stdout/stderr when started from a terminal.
@@ -108,6 +177,9 @@ int main(int argc, char** argv) {
         app_id = flatpak_id;
 #endif
     slint::set_xdg_app_id(app_id);
+
+    // After the first component exists, before anything reads a translated string.
+    select_ui_language();
 
     // Same default as ui/theme.slint's Metrics.window-width-default/-height-default
     // (AppController::restore_window_size() overwrites this once it has read

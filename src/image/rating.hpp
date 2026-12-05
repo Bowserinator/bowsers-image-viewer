@@ -11,11 +11,12 @@ namespace biv::rating {
 // Everything a file carries about its rating, so a change can be put back
 // exactly as it was (including "no rating at all").
 struct RatingSnapshot {
-    std::optional<std::uint16_t> rating;
-    std::optional<std::uint16_t> rating_percent;
+    std::optional<std::uint16_t> exif_rating;
+    std::optional<std::uint16_t> exif_rating_percent;
+    std::optional<std::int16_t> xmp_rating;  // -1 means rejected
 };
 
-// True when ratings can be read from and written to this file.
+// True when a rating can be written to this file.
 [[nodiscard]] bool supported(const std::filesystem::path& path);
 
 // Snapshot for a 1-5 star rating.

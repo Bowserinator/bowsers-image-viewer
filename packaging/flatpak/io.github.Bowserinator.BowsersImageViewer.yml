@@ -28,17 +28,24 @@ build-options:
     CARGO_HOME: /run/build/bowsers_image_viewer/cargo
 
 modules:
-  - name: libexif
-    buildsystem: simple
-    build-commands:
-      - autoreconf -fiv
-      - ./configure --prefix=/app --disable-static --disable-docs --disable-nls
-      - make -j${FLATPAK_BUILDER_N_JOBS}
-      - make install
+  - name: exiv2
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_SHARED_LIBS=ON
+      - -DEXIV2_ENABLE_XMP=ON
+      - -DEXIV2_ENABLE_PNG=ON
+      - -DEXIV2_ENABLE_BROTLI=OFF
+      - -DEXIV2_ENABLE_INIH=OFF
+      - -DEXIV2_ENABLE_NLS=OFF
+      - -DEXIV2_BUILD_EXIV2_COMMAND=OFF
+      - -DEXIV2_BUILD_SAMPLES=OFF
+      - -DEXIV2_BUILD_UNIT_TESTS=OFF
+      - -DEXIV2_BUILD_DOC=OFF
     sources:
       - type: git
-        url: https://github.com/libexif/libexif.git
-        tag: libexif-0_6_24-release
+        url: https://github.com/Exiv2/exiv2.git
+        tag: v0.28.9
 
   - name: libavif
     buildsystem: cmake-ninja

@@ -11,6 +11,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "app.h"  // generated from ui/app.slint by slint_target_sources()
@@ -21,6 +22,7 @@
 #include "ui/folder_model.hpp"
 #include "ui/gpu_image.hpp"
 #include "ui/image_loader.hpp"
+#include "processing/channel_mode.hpp"
 #include "ui/sidebar/metadata.hpp"
 #include "ui/toast.hpp"
 #include "ui/video_controller.hpp"
@@ -36,10 +38,13 @@ struct RatingChange {
     rating::RatingSnapshot before;
 };
 
-// One open tab. Only the path is kept -- the tab's folder is re-derived from
-// it (same as open_path()) whenever the tab becomes active.
+// One open tab. A file tab keeps only the path -- its folder is re-derived
+// from it (same as open_path()) whenever the tab becomes active. A tab
+// holding `pixels` is an image that has no file behind it.
 struct TabInfo {
     std::filesystem::path path;
+    std::shared_ptr<const colors::RgbaBuffer> pixels;
+    std::string name;
 };
 
 class AppController {
@@ -76,8 +81,16 @@ private:
     // switch between).
     [[nodiscard]] std::optional<std::filesystem::path> current_open_path() const;
     void add_tab(const std::filesystem::path& path);
+    void paste_clipboard_image();
+    void add_memory_tab(std::shared_ptr<const colors::RgbaBuffer> pixels);
+    void show_memory_image(std::string name, std::shared_ptr<const colors::RgbaBuffer> pixels);
+    void show_tab(int index);
     void switch_tab(int index);
     void close_tab(int index);
+    void restore_closed_tab();
+    void cycle_tab(int direction);
+    void select_tab_number(int number);
+    void move_active_tab(int direction);
     void reorder_tab(int from, int to);
     // Keeps the active tab's path following whatever image ends up on
     // screen (prev/next, thumbnail clicks, the main Open button, ...) so
@@ -99,13 +112,16 @@ private:
     void sync_thumb_window();
     void update_checkerboard(int displayed_w, int displayed_h);
 
+    void update_hover_info(bool inside, int x, int y);
     void show_document_pixels();  // channel/heatmap view of m_doc -> viewport
+    // Resets the view state and labels for a freshly set m_doc.
+    void present_document();
+    void update_vectorscope_overlay();
     void update_histogram_overlay();  // pushes histogram chart data to the viewport overlay
     void drop_display_pixels();
     [[nodiscard]] view::ViewInputs current_view_inputs() const;
     // Logical size of the area the transparency checkerboard has to cover.
     [[nodiscard]] std::optional<std::pair<int, int>> checker_area() const;
-    [[nodiscard]] std::shared_ptr<const colors::RgbaBuffer> current_view_pixels();
 
     void apply_persisted_state();
     void remember_open_directory(const std::vector<std::string>& paths);
@@ -118,7 +134,10 @@ private:
     void sync_folder_sort();  // pushes m_sort_mode/m_sort_descending to the sidebar folder tree
     void toggle_favorite();
     void set_only_images(bool enabled);
+    // Pushes the selected view, its settings and the heatmap to the GPU.
+    void apply_effect();
     void set_metadata_rows(const std::vector<sidebar::MetadataRow>& rows);
+    void refresh_metadata();
     void rate_current(int stars);
     void undo_rating_change(int id);
     void undo_last_rating();
@@ -137,7 +156,9 @@ private:
     void show_empty_state(std::string_view message = {});
     void clear_viewport_image();
     void update_favorite_button();
-    [[nodiscard]] const char* empty_viewport_message() const;
+    [[nodiscard]] std::string empty_viewport_message() const;
+    // Native file picker for opening media; returns the chosen paths.
+    std::vector<std::string> pick_media_files();
     void restore_window_size();
     void set_window_size_clamped(float w, float h);
     void note_live_window_size();
@@ -155,6 +176,7 @@ private:
     channel::Mode m_channel_mode = channel::Mode::RGB;
     bool m_heatmap_enabled       = false;
     bool m_histogram_enabled     = false;
+    bool m_vectorscope_enabled   = false;
 
     BgColorMode m_bg_color_mode = BgColorMode::Black;
     SortMode m_sort_mode        = SortMode::Name;
@@ -239,6 +261,9 @@ private:
     // single-image viewer. m_active_tab indexes m_tabs, or -1 when empty.
     std::vector<TabInfo> m_tabs;
     int m_active_tab = -1;
+
+    // Recently closed tabs, most recent last, with the position each had.
+    std::vector<std::pair<int, TabInfo>> m_closed_tabs;
 };
 
 }  // namespace biv

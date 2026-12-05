@@ -139,7 +139,7 @@ void ImageLoader::main_loop(std::stop_token stop) {
             auto decoded = ImageDocument::load(req->source);
             if (decoded) {
                 if (req->want_thumb)
-                    out.thumb = channel::make_thumbnail(decoded->view(channel::Mode::RGB));
+                    out.thumb = channel::make_thumbnail(decoded->pixels());
                 out.doc = std::move(decoded);
             } else {
                 butil::log.error("Async load failed for '{}'", display_name(req->source));

@@ -4,7 +4,7 @@
 #include <cstring>
 
 #include "app.h"  // generated from ui/app.slint
-#include "processing/channel_ops.hpp"
+#include "util/color.hpp"
 
 namespace biv {
 

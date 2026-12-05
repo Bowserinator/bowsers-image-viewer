@@ -391,7 +391,7 @@ std::optional<colors::RgbaBuffer> decode_source(const ImageSource& src, int max_
                     return std::nullopt;
                 }
                 return decode_image_memory(*bytes, max_dim);
-            } else {
+            } else if constexpr (std::is_same_v<T, ArchiveSource>) {
 #ifdef BIV_ENABLE_ARCHIVES
                 auto blob = archive::read_entry(s.archive_path, s.entry_name);
                 if (!blob) {
@@ -403,6 +403,9 @@ std::optional<colors::RgbaBuffer> decode_source(const ImageSource& src, int max_
                 butil::log.error("Archive support disabled at build time (BIV_ENABLE_ARCHIVES=OFF)");
                 return std::nullopt;
 #endif
+            } else {
+                (void)s;
+                return std::nullopt;
             }
         },
         src);

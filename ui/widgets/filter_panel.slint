@@ -1,0 +1,520 @@
+// filter_panel.slint
+// Floating settings panel for the analysis views that have adjustable
+// parameters. It sits inside the image area and can be dragged by its header.
+import { Palette, Metrics } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { ChannelMode } from "../sidebar/pages/image_ops_page.slint";
+
+export struct FilterParams {
+    high-pass-radius: float,
+    dog-fine: float,
+    dog-coarse: float,
+    sobel-smoothing: float,
+    adaptive-block-percent: float,
+    adaptive-offset: float,
+    superpixel-count: int,
+    superpixel-iterations: int,
+    superpixel-compactness: float,
+    lsb-bit: int,
+    median-radius: int,
+    clahe-tile: int,
+    clahe-clip: float,
+    threshold-value: int,
+    threshold-luma: bool,
+    hue-center: float,
+    hue-width: float,
+    hue-hide-outside: bool,
+    lum-center: float,
+    lum-width: float,
+    lum-hide-outside: bool,
+}
+
+// A square-edged slider: thin track, filled up to a rectangular thumb.
+component SquareSlider inherits Rectangle {
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    in property <float> step: 0;
+    in-out property <float> value: 0;
+    callback changed(float);
+    callback released();
+
+    height: 16px;
+
+    property <length> thumb-w: 8px;
+    property <float> span: max(0.0001, root.maximum - root.minimum);
+    property <float> fraction: max(0.0, min(1.0, (root.value - root.minimum) / root.span));
+
+    function set-from(x: length) {
+        let f = max(0.0, min(1.0, (x - root.thumb-w / 2) / max(1px, root.width - root.thumb-w)));
+        let raw = root.minimum + f * root.span;
+        let snapped = root.step > 0 ? root.minimum + round((raw - root.minimum) / root.step) * root.step : raw;
+        let v = max(root.minimum, min(root.maximum, snapped));
+        if (v != root.value) {
+            root.value = v;
+            root.changed(v);
+        }
+    }
+
+    Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width;
+        height: 2px;
+        background: Palette.border-strong;
+    }
+    Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        height: 2px;
+        width: thumb.x + root.thumb-w / 2;
+        background: Palette.accent;
+    }
+    thumb := Rectangle {
+        x: root.fraction * (parent.width - root.thumb-w);
+        width: root.thumb-w;
+        height: parent.height;
+        background: touch.pressed ? Palette.accent-active : touch.has-hover ? Palette.accent-hover : Palette.accent;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.set-from(self.mouse-x);
+            } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                root.released();
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.set-from(self.mouse-x);
+            }
+        }
+    }
+}
+
+// Label and current value above a slider.
+component SliderRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value-text;
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    in property <float> step: 0;
+    in-out property <float> value: 0;
+    callback changed(float);
+    callback released();
+
+    height: 34px;
+
+    VerticalLayout {
+        spacing: 2px;
+        HorizontalLayout {
+            height: 16px;
+            Text {
+                text: root.label;
+                color: Palette.fg-muted;
+                font-size: Metrics.font-size-sm;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                text: root.value-text;
+                color: Palette.fg-primary;
+                font-size: Metrics.font-size-sm;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                horizontal-stretch: 0;
+            }
+        }
+        SquareSlider {
+            minimum: root.minimum;
+            maximum: root.maximum;
+            step: root.step;
+            value: root.value;
+            changed(v) => { root.changed(v); }
+            released => { root.released(); }
+        }
+    }
+}
+
+component SquareCheck inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    callback toggled(bool);
+
+    height: 16px;
+
+    HorizontalLayout {
+        spacing: Metrics.spacing-sm;
+        alignment: start;
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            border-width: 1px;
+            border-color: root.checked ? Palette.accent : Palette.border-strong;
+            background: root.checked ? Palette.accent : transparent;
+            if root.checked: Image {
+                source: Icons.checkmark;
+                width: 12px;
+                height: 12px;
+                x: 1px;
+                y: 1px;
+                colorize: #ffffff;
+            }
+        }
+        Text {
+            text: root.text;
+            color: Palette.fg-primary;
+            font-size: Metrics.font-size-sm;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+component SegmentButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked <=> touch.clicked;
+
+    height: 24px;
+    horizontal-stretch: 1;
+    background: root.active ? Palette.accent : touch.has-hover ? Palette.bg-active.with-alpha(0.10) : transparent;
+    border-width: Metrics.border-width;
+    border-color: root.active ? Palette.accent : Palette.border-strong;
+
+    Text {
+        text: root.text;
+        color: root.active ? #ffffff : Palette.fg-primary;
+        font-size: Metrics.font-size-sm;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+    }
+}
+
+global Fmt {
+    pure public function fmt1(v: float) -> string {
+        let t = round(v * 10);
+        return floor(t / 10) + "." + mod(t, 10);
+    }
+
+    pure public function fmt2(v: float) -> string {
+        let t = round(v * 100);
+        return floor(t / 100) + "." + (mod(t, 100) < 10 ? "0" : "") + mod(t, 100);
+    }
+}
+
+export component FilterPanel inherits Rectangle {
+    in property <ChannelMode> mode;
+    in-out property <FilterParams> params;
+    // Panel position as a fraction (0..1) of the room it has to move in.
+    in-out property <float> pos-fx: 0;
+    in-out property <float> pos-fy: 0;
+    // A setting changed / the user finished adjusting or moving.
+    callback params-changed();
+    callback committed();
+
+    property <length> panel-w: 150px;
+    property <length> margin: Metrics.spacing-md;
+    property <length> header-h: 22px;
+    property <length> free-w: max(0px, root.width - root.panel-w - 2 * root.margin);
+    property <length> free-h: max(0px, root.height - panel.height - 2 * root.margin);
+
+    panel := Rectangle {
+        x: root.margin + root.pos-fx * root.free-w;
+        y: root.margin + root.pos-fy * root.free-h;
+        width: root.panel-w;
+        height: body.preferred-height + 2 * Metrics.border-width;
+        background: Palette.bg-panel-alt;
+        border-width: Metrics.border-width;
+        border-color: Palette.border;
+
+        // Keeps clicks on the panel from reaching the image underneath.
+        TouchArea { }
+
+        body := VerticalLayout {
+            padding: Metrics.border-width;
+
+            // Header: the dots show it can be dragged.
+            Rectangle {
+                height: root.header-h;
+                for i in 3: Rectangle {
+                    width: 3px;
+                    height: 3px;
+                    x: (parent.width - 3px) / 2 + (i - 1) * 8px;
+                    y: (parent.height - 3px) / 2;
+                    background: Palette.fg-muted;
+                }
+            }
+
+            VerticalLayout {
+                padding-left: Metrics.spacing-md;
+                padding-right: Metrics.spacing-md;
+                padding-bottom: Metrics.spacing-md;
+                spacing: Metrics.spacing-sm;
+
+                if root.mode == ChannelMode.high-pass: SliderRow {
+                    label: @tr("Cutoff radius");
+                    value-text: Fmt.fmt1(root.params.high-pass-radius) + " px";
+                    minimum: 0.5;
+                    maximum: 20;
+                    step: 0.5;
+                    value: root.params.high-pass-radius;
+                    changed(v) => { root.params.high-pass-radius = v; root.params-changed(); }
+                    released => { root.committed(); }
+                }
+
+                if root.mode == ChannelMode.dog: SliderRow {
+                    label: @tr("Fine blur");
+                    value-text: Fmt.fmt1(root.params.dog-fine) + " px";
+                    minimum: 0.2;
+                    maximum: 5;
+                    step: 0.1;
+                    value: root.params.dog-fine;
+                    changed(v) => { root.params.dog-fine = v; root.params-changed(); }
+                    released => { root.committed(); }
+                }
+                if root.mode == ChannelMode.dog: SliderRow {
+                    label: @tr("Coarse blur");
+                    value-text: Fmt.fmt1(root.params.dog-coarse) + " px";
+                    minimum: 1;
+                    maximum: 20;
+                    step: 0.5;
+                    value: root.params.dog-coarse;
+                    changed(v) => { root.params.dog-coarse = v; root.params-changed(); }
+                    released => { root.committed(); }
+                }
+
+                if root.mode == ChannelMode.sobel-edge: SliderRow {
+                    label: @tr("Smoothing");
+                    value-text: Fmt.fmt1(root.params.sobel-smoothing) + " px";
+                    minimum: 0.3;
+                    maximum: 5;
+                    step: 0.1;
+                    value: root.params.sobel-smoothing;
+                    changed(v) => { root.params.sobel-smoothing = v; root.params-changed(); }
+                    released => { root.committed(); }
+                }
+
+                if root.mode == ChannelMode.adaptive-binary: SliderRow {
+                    label: @tr("Block size");
+                    value-text: Fmt.fmt1(root.params.adaptive-block-percent) + " %";
+                    minimum: 0.5;
+                    maximum: 25;
+                    step: 0.5;
+                    value: root.params.adaptive-block-percent;
+                    changed(v) => { root.params.adaptive-block-percent = v; root.params-changed(); }
+                    released => { root.committed(); }
+                }
+                if root.mode == ChannelMode.adaptive-binary: SliderRow {
+                    label: @tr("Offset");
+                    value-text: round(root.params.adaptive-offset);
+                    minimum: 0;
+                    maximum: 40;
+                    step: 1;
+                    value: root.params.adaptive-offset;
+                    changed(v) => { root.params.adaptive-offset = v; root.params-changed(); }
+                    released => { root.committed(); }
+                }
+
+                if root.mode == ChannelMode.superpixels: SliderRow {
+                    label: @tr("Count");
+                    value-text: root.params.superpixel-count;
+                    minimum: 4;
+                    maximum: 400;
+                    step: 1;
+                    value: root.params.superpixel-count;
+                    changed(v) => { root.params.superpixel-count = round(v); root.params-changed(); }
+                    released => { root.committed(); }
+                }
+                if root.mode == ChannelMode.superpixels: SliderRow {
+                    label: @tr("Iterations");
+                    value-text: root.params.superpixel-iterations;
+                    minimum: 1;
+                    maximum: 30;
+                    step: 1;
+                    value: root.params.superpixel-iterations;
+                    changed(v) => { root.params.superpixel-iterations = round(v); root.params-changed(); }
+                    released => { root.committed(); }
+                }
+                if root.mode == ChannelMode.superpixels: SliderRow {
+                    label: @tr("Compactness");
+                    value-text: Fmt.fmt2(root.params.superpixel-compactness);
+                    minimum: 0.02;
+                    maximum: 0.6;
+                    step: 0.01;
+                    value: root.params.superpixel-compactness;
+                    changed(v) => { root.params.superpixel-compactness = v; root.params-changed(); }
+                    released => { root.committed(); }
+                }
+
+                if root.mode == ChannelMode.lsb: HorizontalLayout {
+                    height: 24px;
+                    spacing: -1px;
+                    SegmentButton {
+                        text: @tr("1st bit");
+                        active: root.params.lsb-bit == 0;
+                        clicked => { root.params.lsb-bit = 0; root.params-changed(); root.committed(); }
+                    }
+                    SegmentButton {
+                        text: @tr("2nd bit");
+                        active: root.params.lsb-bit == 1;
+                        clicked => { root.params.lsb-bit = 1; root.params-changed(); root.committed(); }
+                    }
+                }
+
+                if root.mode == ChannelMode.median: SliderRow {
+                    label: @tr("Kernel size");
+                    value-text: (2 * root.params.median-radius + 1) + " × " + (2 * root.params.median-radius + 1);
+                    minimum: 1;
+                    maximum: 5;
+                    step: 1;
+                    value: root.params.median-radius;
+                    changed(v) => { root.params.median-radius = round(v); root.params-changed(); }
+                    released => { root.committed(); }
+                }
+
+                if root.mode == ChannelMode.clahe: SliderRow {
+                    label: @tr("Tile size");
+                    value-text: root.params.clahe-tile + " px";
+                    minimum: 16;
+                    maximum: 256;
+                    step: 8;
+                    value: root.params.clahe-tile;
+                    changed(v) => { root.params.clahe-tile = round(v); root.params-changed(); }
+                    released => { root.committed(); }
+                }
+                if root.mode == ChannelMode.clahe: SliderRow {
+                    label: @tr("Clip limit");
+                    value-text: Fmt.fmt1(root.params.clahe-clip);
+                    minimum: 1;
+                    maximum: 10;
+                    step: 0.5;
+                    value: root.params.clahe-clip;
+                    changed(v) => { root.params.clahe-clip = v; root.params-changed(); }
+                    released => { root.committed(); }
+                }
+
+                if root.mode == ChannelMode.hue-sweep: VerticalLayout {
+                    spacing: 4px;
+                    SliderRow {
+                        label: @tr("Hue");
+                        value-text: round(root.params.hue-center) + "°";
+                        minimum: 0;
+                        maximum: 360;
+                        step: 1;
+                        value: root.params.hue-center;
+                        changed(v) => { root.params.hue-center = round(v); root.params-changed(); }
+                        released => { root.committed(); }
+                    }
+                    SliderRow {
+                        label: @tr("Width");
+                        value-text: round(root.params.hue-width) + "°";
+                        minimum: 0;
+                        maximum: 360;
+                        step: 1;
+                        value: root.params.hue-width;
+                        changed(v) => { root.params.hue-width = round(v); root.params-changed(); }
+                        released => { root.committed(); }
+                    }
+                    SquareCheck {
+                        text: @tr("Only show in range");
+                        checked: root.params.hue-hide-outside;
+                        toggled(c) => { root.params.hue-hide-outside = c; root.params-changed(); root.committed(); }
+                    }
+                }
+
+                if root.mode == ChannelMode.lum-sweep: VerticalLayout {
+                    spacing: 4px;
+                    SliderRow {
+                        label: @tr("Luminance");
+                        value-text: round(root.params.lum-center);
+                        minimum: 0;
+                        maximum: 255;
+                        step: 1;
+                        value: root.params.lum-center;
+                        changed(v) => { root.params.lum-center = round(v); root.params-changed(); }
+                        released => { root.committed(); }
+                    }
+                    SliderRow {
+                        label: @tr("Width");
+                        value-text: round(root.params.lum-width);
+                        minimum: 0;
+                        maximum: 255;
+                        step: 1;
+                        value: root.params.lum-width;
+                        changed(v) => { root.params.lum-width = round(v); root.params-changed(); }
+                        released => { root.committed(); }
+                    }
+                    SquareCheck {
+                        text: @tr("Only show in range");
+                        checked: root.params.lum-hide-outside;
+                        toggled(c) => { root.params.lum-hide-outside = c; root.params-changed(); root.committed(); }
+                    }
+                }
+
+                if root.mode == ChannelMode.threshold: VerticalLayout {
+                    spacing: 4px;
+                    SliderRow {
+                        label: @tr("Threshold");
+                        value-text: root.params.threshold-value;
+                        minimum: 0;
+                        maximum: 255;
+                        step: 1;
+                        value: root.params.threshold-value;
+                        changed(v) => { root.params.threshold-value = round(v); root.params-changed(); }
+                        released => { root.committed(); }
+                    }
+                    SquareCheck {
+                        text: @tr("Use luminance");
+                        checked: root.params.threshold-luma;
+                        toggled(c) => { root.params.threshold-luma = c; root.params-changed(); root.committed(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Drag handle over the header. It stays put while a drag is in progress so
+    // the pointer is measured against a fixed origin and the panel keeps up
+    // with the cursor even when frames lag.
+    drag := TouchArea {
+        property <bool> dragging: false;
+        property <length> origin-x: 0;
+        property <length> origin-y: 0;
+        property <length> grab-x: 0;
+        property <length> grab-y: 0;
+
+        x: self.dragging ? self.origin-x : panel.x;
+        y: self.dragging ? self.origin-y : panel.y;
+        width: panel.width;
+        height: root.header-h + Metrics.border-width;
+        mouse-cursor: MouseCursor.move;
+
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                self.origin-x = panel.x;
+                self.origin-y = panel.y;
+                self.grab-x = self.mouse-x;
+                self.grab-y = self.mouse-y;
+                self.dragging = true;
+            } else if (e.kind == PointerEventKind.move && self.dragging) {
+                let nx = max(root.margin, min(root.margin + root.free-w, self.origin-x + self.mouse-x - self.grab-x));
+                let ny = max(root.margin, min(root.margin + root.free-h, self.origin-y + self.mouse-y - self.grab-y));
+                root.pos-fx = root.free-w > 0px ? (nx - root.margin) / root.free-w : 0;
+                root.pos-fy = root.free-h > 0px ? (ny - root.margin) / root.free-h : 0;
+            } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                if (self.dragging) {
+                    self.dragging = false;
+                    root.committed();
+                }
+            }
+        }
+    }
+}

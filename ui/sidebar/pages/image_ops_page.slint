@@ -20,8 +20,14 @@ export enum ChannelMode {
     high-pass,
     adaptive-binary,
     superpixels,
-    lsb0,
-    lsb1,
+    lsb,
+    alpha,
+    median,
+    clahe,
+    threshold,
+    vectorscope,
+    hue-sweep,
+    lum-sweep,
 }
 
 component ThemeCheckBox inherits Rectangle {
@@ -71,12 +77,15 @@ component RadioOption inherits Rectangle {
     in property <string> label;
     in property <color> tint;
     in property <bool> active;
+    in property <bool> enabled: true;
     callback clicked <=> touch.clicked;
 
     height: 22px;
+    opacity: root.enabled ? 1.0 : 0.4;
     horizontal-stretch: 1;
 
     touch := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
     }
 
@@ -126,6 +135,9 @@ component Separator inherits Rectangle {
 export component ImageOpsPage inherits Rectangle {
     in-out property <ChannelMode> mode: ChannelMode.rgb;
     in-out property <bool> heatmap-enabled: false;
+    in property <bool> tile-image: false;
+    in property <bool> tile-enabled: true;
+    callback tile-toggled();
     callback mode-changed(ChannelMode);
     callback heatmap-changed(bool);
 
@@ -136,67 +148,89 @@ export component ImageOpsPage inherits Rectangle {
             alignment: start;
 
             RadioOption {
-                label: "RGB (Default view)";
+                label: @tr("RGB (Default view)");
                 tint: Palette.chan-rgb;
                 active: root.mode == ChannelMode.rgb;
                 clicked => { root.mode = ChannelMode.rgb; root.mode-changed(root.mode); }
             }
 
             RadioOption {
-                label: "Invert";
+                label: @tr("Invert");
                 tint: Palette.chan-invert;
                 active: root.mode == ChannelMode.invert;
                 clicked => { root.mode = ChannelMode.invert; root.mode-changed(root.mode); }
             }
 
             RadioOption {
-                label: "Histogram";
+                label: @tr("Tile image");
+                tint: Palette.chan-invert;
+                active: root.tile-image;
+                enabled: root.tile-enabled;
+                clicked => { root.tile-toggled(); }
+            }
+
+            RadioOption {
+                label: @tr("Histogram");
                 tint: Palette.chan-histogram;
                 active: root.mode == ChannelMode.histogram;
                 clicked => { root.mode = ChannelMode.histogram; root.mode-changed(root.mode); }
             }
 
+            RadioOption {
+                label: @tr("Vectorscope");
+                tint: Palette.chan-histogram;
+                active: root.mode == ChannelMode.vectorscope;
+                clicked => { root.mode = ChannelMode.vectorscope; root.mode-changed(root.mode); }
+            }
+
             Separator { }
 
             RadioOption {
-                label: "Red";
+                label: @tr("Red");
                 tint: Palette.chan-r;
                 active: root.mode == ChannelMode.red;
                 clicked => { root.mode = ChannelMode.red; root.mode-changed(root.mode); }
             }
 
             RadioOption {
-                label: "Green";
+                label: @tr("Green");
                 tint: Palette.chan-g;
                 active: root.mode == ChannelMode.green;
                 clicked => { root.mode = ChannelMode.green; root.mode-changed(root.mode); }
             }
 
             RadioOption {
-                label: "Blue";
+                label: @tr("Blue");
                 tint: Palette.chan-b;
                 active: root.mode == ChannelMode.blue;
                 clicked => { root.mode = ChannelMode.blue; root.mode-changed(root.mode); }
             }
 
+            RadioOption {
+                label: @tr("Alpha");
+                tint: Palette.chan-luma;
+                active: root.mode == ChannelMode.alpha;
+                clicked => { root.mode = ChannelMode.alpha; root.mode-changed(root.mode); }
+            }
+
             Separator { }
 
             RadioOption {
-                label: "Luminance";
+                label: @tr("Luminance");
                 tint: Palette.chan-luma;
                 active: root.mode == ChannelMode.luminance;
                 clicked => { root.mode = ChannelMode.luminance; root.mode-changed(root.mode); }
             }
 
             RadioOption {
-                label: "Saturation";
+                label: @tr("Saturation");
                 tint: Palette.chan-sat;
                 active: root.mode == ChannelMode.saturation;
                 clicked => { root.mode = ChannelMode.saturation; root.mode-changed(root.mode); }
             }
 
             RadioOption {
-                label: "Sat + Hue";
+                label: @tr("Sat + Hue");
                 tint: Palette.chan-sathue;
                 active: root.mode == ChannelMode.sat-hue;
                 clicked => { root.mode = ChannelMode.sat-hue; root.mode-changed(root.mode); }
@@ -205,60 +239,88 @@ export component ImageOpsPage inherits Rectangle {
             Separator { }
 
             RadioOption {
-                label: "Sobel Edge";
+                label: @tr("Sobel Edge");
                 tint: Palette.chan-sobel;
                 active: root.mode == ChannelMode.sobel-edge;
                 clicked => { root.mode = ChannelMode.sobel-edge; root.mode-changed(root.mode); }
             }
 
             RadioOption {
-                label: "Diff. of Gaussians";
+                label: @tr("Diff. of Gaussians");
                 tint: Palette.chan-dog;
                 active: root.mode == ChannelMode.dog;
                 clicked => { root.mode = ChannelMode.dog; root.mode-changed(root.mode); }
             }
 
             RadioOption {
-                label: "High Pass";
+                label: @tr("High Pass");
                 tint: Palette.chan-highpass;
                 active: root.mode == ChannelMode.high-pass;
                 clicked => { root.mode = ChannelMode.high-pass; root.mode-changed(root.mode); }
             }
 
             RadioOption {
-                label: "Adaptive Binarization";
+                label: @tr("Adaptive Binarization");
                 tint: Palette.chan-binary;
                 active: root.mode == ChannelMode.adaptive-binary;
                 clicked => { root.mode = ChannelMode.adaptive-binary; root.mode-changed(root.mode); }
             }
 
             RadioOption {
-                label: "Superpixels";
+                label: @tr("Threshold");
+                tint: Palette.chan-binary;
+                active: root.mode == ChannelMode.threshold;
+                clicked => { root.mode = ChannelMode.threshold; root.mode-changed(root.mode); }
+            }
+
+            RadioOption {
+                label: @tr("Superpixels");
                 tint: Palette.chan-binary;
                 active: root.mode == ChannelMode.superpixels;
                 clicked => { root.mode = ChannelMode.superpixels; root.mode-changed(root.mode); }
             }
 
-            Separator { }
-
             RadioOption {
-                label: "LSB (0th bit)";
-                tint: Palette.chan-lsb0;
-                active: root.mode == ChannelMode.lsb0;
-                clicked => { root.mode = ChannelMode.lsb0; root.mode-changed(root.mode); }
+                label: @tr("Median Filter");
+                tint: Palette.chan-highpass;
+                active: root.mode == ChannelMode.median;
+                clicked => { root.mode = ChannelMode.median; root.mode-changed(root.mode); }
             }
 
             RadioOption {
-                label: "LSB (1st bit)";
-                tint: Palette.chan-lsb1;
-                active: root.mode == ChannelMode.lsb1;
-                clicked => { root.mode = ChannelMode.lsb1; root.mode-changed(root.mode); }
+                label: @tr("CLAHE");
+                tint: Palette.chan-sobel;
+                active: root.mode == ChannelMode.clahe;
+                clicked => { root.mode = ChannelMode.clahe; root.mode-changed(root.mode); }
+            }
+
+            Separator { }
+
+            RadioOption {
+                label: @tr("LSB");
+                tint: Palette.chan-lsb0;
+                active: root.mode == ChannelMode.lsb;
+                clicked => { root.mode = ChannelMode.lsb; root.mode-changed(root.mode); }
+            }
+
+            RadioOption {
+                label: @tr("Hue sweep");
+                tint: Palette.chan-sathue;
+                active: root.mode == ChannelMode.hue-sweep;
+                clicked => { root.mode = ChannelMode.hue-sweep; root.mode-changed(root.mode); }
+            }
+
+            RadioOption {
+                label: @tr("Luminance sweep");
+                tint: Palette.chan-luma;
+                active: root.mode == ChannelMode.lum-sweep;
+                clicked => { root.mode = ChannelMode.lum-sweep; root.mode-changed(root.mode); }
             }
 
             Separator { }
 
             ThemeCheckBox {
-                text: "Heatmap";
+                text: @tr("Heatmap");
                 checked: root.heatmap-enabled;
                 toggled => { root.heatmap-enabled = self.checked; root.heatmap-changed(root.heatmap-enabled); }
             }

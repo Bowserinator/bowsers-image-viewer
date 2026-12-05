@@ -40,6 +40,7 @@ inline constexpr GLenum kTEXTURE_2D               = 0x0DE1;
 inline constexpr GLenum kTEXTURE_BINDING_2D       = 0x8069;
 inline constexpr GLenum kMAX_TEXTURE_SIZE         = 0x0D33;
 inline constexpr GLenum kUNPACK_ALIGNMENT         = 0x0CF5;
+inline constexpr GLenum kPACK_ALIGNMENT           = 0x0D05;
 inline constexpr GLenum kUNSIGNED_BYTE            = 0x1401;
 inline constexpr GLenum kFLOAT                    = 0x1406;
 inline constexpr GLenum kHALF_FLOAT               = 0x140B;
@@ -91,6 +92,7 @@ inline constexpr GLenum kNO_ERROR                 = 0;
     X(TexParameteri, void, (GLenum, GLenum, GLint))                                                            \
     X(TexImage2D, void, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*))          \
     X(PixelStorei, void, (GLenum, GLint))                                                                      \
+    X(ReadPixels, void, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*))                               \
     X(CreateShader, GLuint, (GLenum))                                                                          \
     X(ShaderSource, void, (GLuint, GLsizei, const GLchar* const*, const GLint*))                               \
     X(CompileShader, void, (GLuint))                                                                           \

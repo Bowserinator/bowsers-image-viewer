@@ -23,7 +23,7 @@
 #include <optional>
 #include <string>
 
-#include "processing/channel_ops.hpp"
+#include "util/color.hpp"
 
 namespace biv::video {
 

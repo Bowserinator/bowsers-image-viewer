@@ -107,9 +107,8 @@ export component Toolbar inherits Rectangle {
     in property <bool> dark-mode: true;
     in property <BgColorMode> bg-color-mode: BgColorMode.black;
     in property <InterpolationMode> interpolation-mode: InterpolationMode.regular;
-    in property <bool> tile-image: false;
-    in property <bool> tile-enabled: true;
     in property <bool> remember-zoom: false;
+    in property <bool> show-hover-info: false;
     in property <bool> only-images: false;
 
     // Tooltip texts: override from the parent, or translate via @tr().
@@ -123,7 +122,6 @@ export component Toolbar inherits Rectangle {
     in property <string> bg-color-tooltip: root.bg-color-mode == BgColorMode.black ? @tr("Background: black")
                                           : root.bg-color-mode == BgColorMode.white ? @tr("Background: white")
                                           : @tr("Background: checkerboard");
-    in property <string> tile-tooltip: root.tile-image ? @tr("Stop tiling image") : @tr("Tile image");
     in property <string> interpolation-tooltip: root.interpolation-mode == InterpolationMode.regular ? @tr("Interpolation: regular")
                                                 : root.interpolation-mode == InterpolationMode.pixel-perfect ? @tr("Interpolation: pixel-perfect")
                                                 : @tr("Interpolation: pixel-perfect + grid");
@@ -139,7 +137,7 @@ export component Toolbar inherits Rectangle {
     callback only-images-toggled();
     callback bg-color-changed();
     callback interpolation-changed();
-    callback tile-clicked();
+    callback show-hover-info-toggled();
 
     height: Metrics.toolbar-height;
     background: Palette.bg-panel;
@@ -183,6 +181,12 @@ export component Toolbar inherits Rectangle {
                 label: @tr("Only search images");
                 clicked => { root.only-images-toggled(); }
             }
+            SettingsRow {
+                icon: Icons.checkmark;
+                show-icon: root.show-hover-info;
+                label: @tr("Show hover info") + "  [D]";
+                clicked => { root.show-hover-info-toggled(); }
+            }
         }
     }
 
@@ -196,7 +200,7 @@ export component Toolbar inherits Rectangle {
             width: 44px;
             tooltip-text: root.open-tooltip;
             Text {
-                text: "Open";
+                text: @tr("Open");
                 color: Palette.fg-primary;
                 font-size: Metrics.font-size-sm;
                 vertical-alignment: center;
@@ -208,17 +212,6 @@ export component Toolbar inherits Rectangle {
         HorizontalLayout {
             spacing: Metrics.spacing-xs;
             vertical-stretch: 0;
-
-            ToolbarIconButton {
-                tooltip-text: root.tile-tooltip;
-                tooltip-align-end: true;
-                has-icon: true;
-                icon: Icons.unfold-open;
-                enabled: root.tile-enabled;
-                active: root.tile-image;
-                icon-color: Palette.fg-muted;
-                clicked => { root.tile-clicked(); }
-            }
 
             ToolbarIconButton {
                 tooltip-text: root.filter-favorites-tooltip;

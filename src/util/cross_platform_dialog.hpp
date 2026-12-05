@@ -18,7 +18,7 @@
 //   Prints the ORIGINAL decoded pixels in their ORIGINAL orientation: the
 //   viewer's rotation / flip / channel-mode / heatmap state is deliberately
 //   ignored, so pass the untouched decode, e.g.
-//       platform::print_image(m_doc->view(channel::Mode::RGB));
+//       platform::print_image(m_doc->pixels());
 //   The image is written to a one-page PDF (fit to page, centred, alpha
 //   flattened onto white, page orientation chosen to match the image), then:
 //     ShowDialog   (default) opens the PDF in the default viewer, whose own
@@ -50,7 +50,7 @@
 #include <thread>
 #include <vector>
 
-#include "processing/channel_ops.hpp"
+#include "util/color.hpp"
 
 #if defined(_WIN32)
     #ifndef NOMINMAX

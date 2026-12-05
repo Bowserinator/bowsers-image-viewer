@@ -1,0 +1,26 @@
+// vectorscope_overlay.slint
+// Chroma scope drawn over the top-left of the image viewport. The plot is
+// rendered in C++ and pushed in as an image.
+import { Palette } from "../theme.slint";
+
+export component VectorscopeOverlay inherits Rectangle {
+    in property <bool> active: false;
+    in property <image> plot;
+
+    visible: root.active;
+    cache-rendering-hint: true;
+    width: 344px;
+    height: 344px;
+    background: #000000a8;
+    border-width: 1px;
+    border-color: Palette.border;
+
+    Image {
+        source: root.plot;
+        width: 320px;
+        height: 320px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        image-rendering: ImageRendering.pixelated;
+    }
+}

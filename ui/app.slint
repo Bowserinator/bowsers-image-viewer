@@ -2,6 +2,7 @@
 // Importing a font file embeds it in the binary and registers its family
 // for font-family / default-font-family lookups.
 import "../assets/IBM_Plex_Sans/IBMPlexSans-VariableFont_wdth,wght.ttf";
+import "../assets/IBM_Plex_Mono/IBMPlexMono-Regular.ttf";
 import {
     Palette,
     Metrics,
@@ -19,9 +20,12 @@ import { StatusBar } from "widgets/statusbar.slint";
 import { VideoControls } from "widgets/video_controls.slint";
 import { ViewportLegend } from "widgets/viewport_legend.slint";
 import { HistogramOverlay } from "widgets/histogram_overlay.slint";
+import { VectorscopeOverlay } from "widgets/vectorscope_overlay.slint";
+import { FilterPanel, FilterParams } from "widgets/filter_panel.slint";
 import { Sidebar } from "sidebar/sidebar.slint";
 import { FolderRow } from "sidebar/pages/folder_page.slint";
 import { ToastHost, ToastEntry } from "widgets/toast.slint";
+import { Strings } from "strings.slint";
 import { MetaItem } from "sidebar/pages/metadata_page.slint";
 import { TooltipLayer } from "widgets/tooltip_layer.slint";
 
@@ -34,10 +38,12 @@ export {
     ThumbEntry,
     TabEntry,
     ToastEntry,
+    FilterParams,
     MetaItem,
     WidgetPalette,
     Palette,
     Metrics,
+    Strings,
     BgColorMode,
     InterpolationMode,
     SidebarTab,
@@ -85,7 +91,7 @@ export component AppWindow inherits Window {
     // Shown as the OS window title, which is also what the taskbar/task
     // switcher display for this window. Falls back to the plain app name
     // when no image is open yet.
-    title: root.current-filename == "" ? "Bowser's Image Viewer" : root.current-filename + " — Bowser's Image Viewer";
+    title: root.current-filename == "" ? @tr("Bowser's Image Viewer") : @tr("{} — Bowser's Image Viewer", root.current-filename);
     background: Palette.bg-app;
     icon: @image-url("icon.png");
     default-font-family: "IBM Plex Sans";
@@ -109,6 +115,8 @@ export component AppWindow inherits Window {
     in property <int> image-height: 0;
     in-out property <InterpolationMode> interpolation-mode: InterpolationMode.regular;
     in-out property <bool> tile-image: false;
+    in-out property <bool> show-hover-info: false;
+    in property <string> hover-info-text: "";
     in property <image> tiled-image;
     in property <bool> gpu-view-available: false;
     in-out property <bool> fit-mode: true;
@@ -125,6 +133,8 @@ export component AppWindow inherits Window {
     in-out property <ChannelMode> channel-mode: ChannelMode.rgb;
     in-out property <bool> heatmap-enabled: false;
     in property <bool> histogram-visible: false;
+    in property <bool> vectorscope-visible: false;
+    in property <image> vectorscope-plot;
     in property <string> histogram-path-r: "";
     in property <string> histogram-path-g: "";
     in property <string> histogram-path-b: "";
@@ -143,6 +153,31 @@ export component AppWindow inherits Window {
     in-out property <bool> filter-favorites: false;
     in-out property <BgColorMode> bg-color-mode: BgColorMode.black;
     in-out property <bool> dark-mode <=> Palette.dark-mode;
+    in-out property <FilterParams> filter-params: {
+        high-pass-radius: 2.5,
+        dog-fine: 0.5,
+        dog-coarse: 3,
+        sobel-smoothing: 1,
+        adaptive-block-percent: 2,
+        adaptive-offset: 4,
+        superpixel-count: 64,
+        superpixel-iterations: 10,
+        superpixel-compactness: 0.15,
+        lsb-bit: 0,
+        median-radius: 1,
+        clahe-tile: 64,
+        clahe-clip: 3,
+        threshold-value: 128,
+        threshold-luma: true,
+        hue-center: 0,
+        hue-width: 60,
+        hue-hide-outside: false,
+        lum-center: 128,
+        lum-width: 64,
+        lum-hide-outside: false,
+    };
+    in-out property <float> filter-panel-fx: 0;
+    in-out property <float> filter-panel-fy: 0;
     in-out property <bool> remember-zoom: false;
     in-out property <bool> only-images: false;
     in property <string> viewport-message: "";
@@ -183,6 +218,49 @@ export component AppWindow inherits Window {
     in-out property <length> vp-x: 0;
     in-out property <length> vp-y: 0;
 
+    // Zoom and pan as they currently look on screen. In fit mode the image is
+    // drawn at the fit scale, centered, so the stored zoom/pan are stale.
+    pure function effective-zoom() -> float {
+        if (!root.fit-mode || root.image-width <= 0 || root.image-height <= 0) { return root.zoom-percent; }
+        return min(viewport.width / (root.image-width * 1px), viewport.height / (root.image-height * 1px)) * 100;
+    }
+    pure function effective-pan-x() -> length {
+        if (!root.fit-mode) { return root.vp-x; }
+        return (root.image-width * 1px * root.effective-zoom() / 100 - viewport.width) / 2;
+    }
+    pure function effective-pan-y() -> length {
+        if (!root.fit-mode) { return root.vp-y; }
+        return (root.image-height * 1px * root.effective-zoom() / 100 - viewport.height) / 2;
+    }
+
+    // Zooms by `factor` keeping the image point under (ax, ay) fixed on screen.
+    function zoom-at(factor: float, ax: length, ay: length) {
+        let old-zoom = root.effective-zoom();
+        let old-vx = root.effective-pan-x();
+        let old-vy = root.effective-pan-y();
+        let new-zoom = min(5000.0, max(1.0, old-zoom * factor));
+        let k = new-zoom / old-zoom;
+        root.fit-mode = false;
+        root.vp-x = (old-vx + ax) * k - ax;
+        root.vp-y = (old-vy + ay) * k - ay;
+        root.zoom-percent = new-zoom;
+    }
+
+    // Restarts the pan drag from the current pointer so a finger left down
+    // after a pinch doesn't make the image jump.
+    function rebase-drag() {
+        touch.drag-start-x = touch.mouse-x;
+        touch.drag-start-y = touch.mouse-y;
+        touch.vp-start-x = root.vp-x;
+        touch.vp-start-y = root.vp-y;
+    }
+
+    property <float> pinch-start-zoom: 100;
+    property <length> pinch-start-vx: 0;
+    property <length> pinch-start-vy: 0;
+    property <length> pinch-start-cx: 0;
+    property <length> pinch-start-cy: 0;
+
     // ---- Mouse → image coordinate mapping ----
     // Compute from root-level properties only (zoom-percent, image dims,
     // vp-x/y, rotation, flip) to avoid layout loops through img-wrapper/viewport.
@@ -219,6 +297,39 @@ export component AppWindow inherits Window {
         ? mod(mod(floor(m-pixel-y), max(1, root.image-height)) + root.image-height, max(1, root.image-height))
         : max(0, min(root.image-height - 1, round(m-pixel-y)));
 
+    // Same mapping for the hover readout, which (unlike the status bar text)
+    // may depend on the viewport size, so it also works while fitted.
+    property <float> h-scale: root.fit-mode
+        ? min(viewport.width / max(root.image-width * 1px, 1px), viewport.height / max(root.image-height * 1px, 1px))
+        : root.zoom-percent / 100;
+    property <length> h-wrap-w: root.fit-mode ? viewport.width : root.image-width * 1px * root.h-scale;
+    property <length> h-wrap-h: root.fit-mode ? viewport.height : root.image-height * 1px * root.h-scale;
+    property <length> h-off-x: (h-wrap-w - root.image-width * 1px * root.h-scale) / 2;
+    property <length> h-off-y: (h-wrap-h - root.image-height * 1px * root.h-scale) / 2;
+    property <length> h-dx: (touch.has-hover ? touch.mouse-x + (root.fit-mode ? 0px : root.vp-x) : 0px) - h-wrap-w / 2;
+    property <length> h-dy: (touch.has-hover ? touch.mouse-y + (root.fit-mode ? 0px : root.vp-y) : 0px) - h-wrap-h / 2;
+    property <length> h-ux: h-dx * cos(m-angle) - h-dy * sin(m-angle);
+    property <length> h-uy: h-dx * sin(m-angle) + h-dy * cos(m-angle);
+    property <float> h-pixel-x: h-scale > 0 ? ((root.flip-h ? -h-ux : h-ux) + h-wrap-w / 2 - h-off-x) / (1px * h-scale) : -1;
+    property <float> h-pixel-y: h-scale > 0 ? ((root.flip-v ? -h-uy : h-uy) + h-wrap-h / 2 - h-off-y) / (1px * h-scale) : -1;
+    property <bool> h-in-image: touch.has-hover && root.image-width > 0 && root.image-height > 0
+        && (root.tile-image
+            ? !root.fit-mode
+            : (h-pixel-x >= 0 && h-pixel-x < root.image-width && h-pixel-y >= 0 && h-pixel-y < root.image-height));
+    property <int> h-img-x: root.tile-image
+        ? mod(mod(floor(h-pixel-x), max(1, root.image-width)) + root.image-width, max(1, root.image-width))
+        : max(0, min(root.image-width - 1, floor(h-pixel-x)));
+    property <int> h-img-y: root.tile-image
+        ? mod(mod(floor(h-pixel-y), max(1, root.image-height)) + root.image-height, max(1, root.image-height))
+        : max(0, min(root.image-height - 1, floor(h-pixel-y)));
+
+    property <string> hover-key: root.show-hover-info && root.h-in-image
+        ? root.h-img-x + "," + root.h-img-y
+        : "";
+    changed hover-key => {
+        root.request-hover-info(root.show-hover-info && root.h-in-image, root.h-img-x, root.h-img-y);
+    }
+
     // How the picture is sampled; shared with the GPU renderer so both
     // agree. Nearest-neighbour is only right while pixels are enlarged (or
     // 1:1): shrunk images shimmer without smoothing.
@@ -247,6 +358,9 @@ export component AppWindow inherits Window {
     callback request-flip-horz();
     callback request-flip-vert();
     callback request-copy();
+    callback request-paste();
+    callback request-show-hover-info-changed(bool);
+    callback request-hover-info(bool, int, int);
     callback request-favorite();
     callback request-filter-favorites(bool);
     callback request-bg-color-changed(BgColorMode);
@@ -258,6 +372,11 @@ export component AppWindow inherits Window {
     callback request-tab-clicked(int);
     callback request-tab-closed(int);
     callback request-tab-moved(int, int);
+    callback request-close-current-tab();
+    callback request-restore-closed-tab();
+    callback request-cycle-tab(int /* -1 or +1 */);
+    callback request-select-tab(int /* 1-based, 9 = last */);
+    callback request-move-current-tab(int /* -1 or +1 */);
     callback request-video-toggle-pause();
     callback request-video-step(int /* -1 or +1 */);
     callback request-video-seek(float /* seconds */, bool /* final */);
@@ -270,6 +389,8 @@ export component AppWindow inherits Window {
     callback request-thumbstrip-height-changed();
     callback request-sidebar-tab-changed(SidebarTab);
     callback request-dark-mode-changed(bool);
+    callback request-filter-params-changed();
+    callback request-filter-params-committed();
     callback request-rate(int);
     callback request-undo();
     callback request-toast-action(int);
@@ -286,8 +407,26 @@ export component AppWindow inherits Window {
             if (event.text == Key.Home && root.thumb-entries-total > 1) { root.request-first(); return accept; }
             if (event.text == Key.End && root.thumb-entries-total > 1) { root.request-last(); return accept; }
             if (event.text == Key.Escape) { root.fit-mode = true; root.request-fit(); return accept; }
+            if (event.modifiers.control && !event.modifiers.shift && event.text == "t") { root.request-new-tab(); return accept; }
+            if (event.modifiers.control && !event.modifiers.shift && (event.text == "w" || event.text == Key.F4)) { root.request-close-current-tab(); return accept; }
+            if (event.modifiers.control && event.modifiers.shift && (event.text == "t" || event.text == "T")) { root.request-restore-closed-tab(); return accept; }
+            if (event.modifiers.control && event.modifiers.shift && (event.text == "w" || event.text == "W")) { root.request-close-current-tab(); return accept; }
+            if (event.modifiers.control && event.modifiers.shift && event.text == Key.PageUp) { root.request-move-current-tab(-1); return accept; }
+            if (event.modifiers.control && event.modifiers.shift && event.text == Key.PageDown) { root.request-move-current-tab(1); return accept; }
+            if (event.modifiers.control && (event.text == Key.Backtab || (event.modifiers.shift && event.text == Key.Tab))) { root.request-cycle-tab(-1); return accept; }
+            if (event.modifiers.control && event.text == Key.Tab) { root.request-cycle-tab(1); return accept; }
+            if (event.modifiers.control && event.text == Key.PageUp) { root.request-cycle-tab(-1); return accept; }
+            if (event.modifiers.control && event.text == Key.PageDown) { root.request-cycle-tab(1); return accept; }
+            let tab-number = event.text.to-float();
+            if (event.modifiers.control && !event.modifiers.shift && tab-number >= 1 && tab-number <= 9) { root.request-select-tab(tab-number); return accept; }
             if (event.modifiers.control && event.text == "o") { root.request-open(); return accept; }
             if (event.modifiers.control && event.text == "c") { root.request-copy(); return accept; }
+            if (event.modifiers.control && (event.text == "v" || event.text == "V")) { root.request-paste(); return accept; }
+            if (!event.modifiers.control && (event.text == "d" || event.text == "D")) {
+                root.show-hover-info = !root.show-hover-info;
+                root.request-show-hover-info-changed(root.show-hover-info);
+                return accept;
+            }
             if (event.modifiers.control && event.text == "p") { root.request-print(); return accept; }
             if (event.modifiers.control && !event.modifiers.shift && event.text == "f") { root.flip-h = !root.flip-h; return accept; }
             if (event.modifiers.control && event.modifiers.shift && (event.text == "f" || event.text == "F")) { root.flip-v = !root.flip-v; return accept; }
@@ -334,6 +473,9 @@ export component AppWindow inherits Window {
             encoding: root.current-file-encoding;
             channel-mode: root.channel-mode;
             heatmap-enabled: root.heatmap-enabled;
+            tile-image: root.tile-image;
+            tile-enabled: root.gpu-view-available && !root.video-active;
+            tile-toggled => { root.tile-image = !root.tile-image; }
             channel-mode-changed(m) => {
                 root.channel-mode = m;
                 root.request-channel-changed(m);
@@ -367,8 +509,7 @@ export component AppWindow inherits Window {
                 dark-mode: root.dark-mode;
                 bg-color-mode: root.bg-color-mode;
                 interpolation-mode: root.interpolation-mode;
-                tile-image: root.tile-image;
-                tile-enabled: root.gpu-view-available && !root.video-active;
+                show-hover-info: root.show-hover-info;
                 remember-zoom: root.remember-zoom;
                 only-images: root.only-images;
                 open-clicked => { root.request-open(); }
@@ -402,7 +543,10 @@ export component AppWindow inherits Window {
                         : BgColorMode.black;
                     root.request-bg-color-changed(root.bg-color-mode);
                 }
-                tile-clicked => { root.tile-image = !root.tile-image; }
+                show-hover-info-toggled => {
+                    root.show-hover-info = !root.show-hover-info;
+                    root.request-show-hover-info-changed(root.show-hover-info);
+                }
                 interpolation-changed => {
                     root.interpolation-mode = root.interpolation-mode == InterpolationMode.regular ? InterpolationMode.pixel-perfect
                         : root.interpolation-mode == InterpolationMode.pixel-perfect ? InterpolationMode.pixel-perfect-grid
@@ -554,56 +698,58 @@ export component AppWindow inherits Window {
                         image-rendering: ImageRendering.pixelated;
                     }
 
-                    touch := TouchArea {
+                    pinch := ScaleRotateGestureHandler {
                         width: 100%;
                         height: 100%;
-                        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+                        enabled: root.image-width > 0 && root.image-height > 0;
 
-                        property <length> drag-start-x: 0;
-                        property <length> drag-start-y: 0;
-                        property <length> vp-start-x: 0;
-                        property <length> vp-start-y: 0;
-
-                        pointer-event(e) => {
-                            if (e.kind == PointerEventKind.down) {
-                                self.drag-start-x = self.mouse-x;
-                                self.drag-start-y = self.mouse-y;
-                                self.vp-start-x = root.vp-x;
-                                self.vp-start-y = root.vp-y;
-                            } else if (e.kind == PointerEventKind.move && self.pressed) {
-                                root.vp-x = self.vp-start-x - (self.mouse-x - self.drag-start-x);
-                                root.vp-y = self.vp-start-y - (self.mouse-y - self.drag-start-y);
-                            }
+                        started => {
+                            root.pinch-start-zoom = root.effective-zoom();
+                            root.pinch-start-vx = root.effective-pan-x();
+                            root.pinch-start-vy = root.effective-pan-y();
+                            root.pinch-start-cx = self.center.x;
+                            root.pinch-start-cy = self.center.y;
                         }
 
-                        scroll-event(e) => {
-                            if (e.delta-y == 0) { return reject; }
-                            if (root.image-width == 0 || root.image-height == 0) { return reject; }
-
-                        // Effective state *before* this tick. In fit mode the image is drawn at the
-                        // fit scale, centered, so derive the equivalent zoom/pan instead of using
-                        // the stale zoom-percent / vp values.
-                        let iw = root.image-width * 1px;
-                            let ih = root.image-height * 1px;
-                            let old-zoom = root.fit-mode
-                                ? min(parent.width / iw, parent.height / ih) * 100
-                                : root.zoom-percent;
-                            let old-vx = root.fit-mode ? (iw * old-zoom / 100 - parent.width) / 2 : root.vp-x;
-                            let old-vy = root.fit-mode ? (ih * old-zoom / 100 - parent.height) / 2 : root.vp-y;
-
-                        // Clamp the zoom first, then derive the real applied factor from it
-                        let new-zoom = min(5000.0, max(1.0, old-zoom * (e.delta-y > 0 ? 1.1 : (1.0 / 1.1))));
-                            let k = new-zoom / old-zoom;
-
+                        updated => {
+                            // Zoom about where the fingers started, then follow the
+                            // fingers' midpoint so a two-finger drag also pans.
+                            let new-zoom = min(5000.0, max(1.0, root.pinch-start-zoom * self.scale));
+                            let k = new-zoom / root.pinch-start-zoom;
                             root.fit-mode = false;
-
-                        // Pure cursor-anchored zoom: the image point under the mouse stays put.
-                        // No edge clamping or centering, so the pan is never adjusted.
-                        root.vp-x = (old-vx + self.mouse-x) * k - self.mouse-x;
-                            root.vp-y = (old-vy + self.mouse-y) * k - self.mouse-y;
+                            root.vp-x = (root.pinch-start-vx + root.pinch-start-cx) * k - self.center.x;
+                            root.vp-y = (root.pinch-start-vy + root.pinch-start-cy) * k - self.center.y;
                             root.zoom-percent = new-zoom;
+                        }
 
-                            return accept;
+                        ended => { root.rebase-drag(); }
+                        cancelled => { root.rebase-drag(); }
+
+                        touch := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+
+                            property <length> drag-start-x: 0;
+                            property <length> drag-start-y: 0;
+                            property <length> vp-start-x: 0;
+                            property <length> vp-start-y: 0;
+
+                            pointer-event(e) => {
+                                if (e.kind == PointerEventKind.down) {
+                                    root.rebase-drag();
+                                } else if (e.kind == PointerEventKind.move && self.pressed && !pinch.active) {
+                                    root.vp-x = self.vp-start-x - (self.mouse-x - self.drag-start-x);
+                                    root.vp-y = self.vp-start-y - (self.mouse-y - self.drag-start-y);
+                                }
+                            }
+
+                            scroll-event(e) => {
+                                if (e.delta-y == 0) { return reject; }
+                                if (root.image-width == 0 || root.image-height == 0) { return reject; }
+                                root.zoom-at(e.delta-y > 0 ? 1.1 : (1.0 / 1.1), self.mouse-x, self.mouse-y);
+                                return accept;
+                            }
                         }
                     }
                 }
@@ -614,10 +760,27 @@ export component AppWindow inherits Window {
                     y: parent.height - self.height - Metrics.spacing-md;
                 }
 
+                if root.show-hover-info && root.hover-info-text != "": Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: hover-text.preferred-width + 12px;
+                    height: hover-text.preferred-height + 6px;
+                    background: #000000a8;
+
+                    hover-text := Text {
+                        x: 6px;
+                        y: 3px;
+                        text: root.hover-info-text;
+                        color: #ffffff;
+                        font-family: "IBM Plex Mono";
+                        font-size: Metrics.font-size-sm;
+                    }
+                }
+
                 HistogramOverlay {
                     active: root.channel-mode == ChannelMode.histogram && root.histogram-visible;
                     x: Metrics.spacing-md;
-                    y: Metrics.spacing-md;
+                    y: Metrics.spacing-md + (root.show-hover-info ? 24px : 0px);
                     path-r: root.histogram-path-r;
                     path-g: root.histogram-path-g;
                     path-b: root.histogram-path-b;
@@ -628,12 +791,36 @@ export component AppWindow inherits Window {
                     label-k-text: root.histogram-label-k-text;
                 }
 
+                VectorscopeOverlay {
+                    active: root.channel-mode == ChannelMode.vectorscope && root.vectorscope-visible;
+                    x: Metrics.spacing-md;
+                    y: Metrics.spacing-md + (root.show-hover-info ? 24px : 0px);
+                    plot: root.vectorscope-plot;
+                }
+
+                FilterPanel {
+                    width: parent.width;
+                    height: parent.height;
+                    visible: root.channel-mode == ChannelMode.high-pass || root.channel-mode == ChannelMode.dog
+                        || root.channel-mode == ChannelMode.sobel-edge || root.channel-mode == ChannelMode.adaptive-binary
+                        || root.channel-mode == ChannelMode.superpixels || root.channel-mode == ChannelMode.lsb
+                        || root.channel-mode == ChannelMode.median || root.channel-mode == ChannelMode.clahe
+                        || root.channel-mode == ChannelMode.threshold || root.channel-mode == ChannelMode.hue-sweep
+                        || root.channel-mode == ChannelMode.lum-sweep;
+                    mode: root.channel-mode;
+                    params <=> root.filter-params;
+                    pos-fx <=> root.filter-panel-fx;
+                    pos-fy <=> root.filter-panel-fy;
+                    params-changed => { root.request-filter-params-changed(); }
+                    committed => { root.request-filter-params-committed(); }
+                }
+
                 loading-overlay := Rectangle {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     visible: root.image-loading || root.viewport-message != "";
                     Text {
-                        text: root.image-loading ? "Loading image..." : root.viewport-message;
+                        text: root.image-loading ? @tr("Loading image...") : root.viewport-message;
                         color: Palette.fg-muted;
                         font-size: Metrics.font-size-md;
                     }

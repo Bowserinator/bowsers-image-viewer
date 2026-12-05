@@ -1,0 +1,110 @@
+// strings.slint
+// User-visible text the C++ side shows (toasts, dialogs, metadata labels).
+// It lives here, wrapped in @tr(), so it is extracted and translated together
+// with the rest of the interface.
+
+export global Strings {
+    // ---- Dialogs ----
+    out property <string> settings-reset-title: @tr("Settings reset");
+    pure public function settings-reset-message(backup-path: string) -> string {
+        return @tr("Your saved settings were corrupted and have been reset to defaults.\nThe old file was kept at:\n{}", backup-path);
+    }
+    out property <string> open-dialog-title: @tr("Open Image or Video");
+    out property <string> media-files: @tr("Media Files");
+    out property <string> all-files: @tr("All Files");
+
+    // ---- Viewport messages ----
+    out property <string> no-favorites: @tr("No favorites");
+    out property <string> no-favorites-in-directory: @tr("No favorites in current directory");
+    out property <string> no-images: @tr("No images");
+    pure public function file-not-found(name: string) -> string {
+        return @tr("File not found: {}", name);
+    }
+    pure public function unsupported-file-type(name: string) -> string {
+        return @tr("Unsupported file type: {}", name);
+    }
+    pure public function failed-to-load(name: string) -> string {
+        return @tr("Failed to load: {}", name);
+    }
+
+    // ---- Clipboard ----
+    out property <string> clipboard-image-title: @tr("<clipboard image>");
+    out property <string> clipboard-no-image: @tr("No image on the clipboard");
+
+    // ---- Rating toasts ----
+    out property <string> rated: @tr("Rated");
+    out property <string> undo: @tr("UNDO");
+    out property <string> rating-undone: @tr("Rating change undone");
+    out property <string> rating-unsupported: @tr("Rating isn't supported for this file type");
+    out property <string> rating-failed: @tr("Couldn't change rating");
+    out property <string> rating-undo-failed: @tr("Couldn't undo rating change");
+
+    // ---- Metadata page ----
+    // Section titles, field names and a few values arrive from C++ as the
+    // English text below; this returns them translated.
+    pure public function metadata-text(key: string) -> string {
+        if (key == "METADATA") { return @tr("METADATA"); }
+        if (key == "CAMERA") { return @tr("CAMERA"); }
+        if (key == "EXPOSURE") { return @tr("EXPOSURE"); }
+        if (key == "DATE") { return @tr("DATE"); }
+        if (key == "LOCATION") { return @tr("LOCATION"); }
+        if (key == "IMAGE") { return @tr("IMAGE"); }
+        if (key == "DESCRIPTION") { return @tr("DESCRIPTION"); }
+        if (key == "OTHER") { return @tr("OTHER"); }
+        if (key == "Name") { return @tr("Name"); }
+        if (key == "Path") { return @tr("Path"); }
+        if (key == "Dimensions") { return @tr("Dimensions"); }
+        if (key == "Megapixels") { return @tr("Megapixels"); }
+        if (key == "Aspect") { return @tr("Aspect"); }
+        if (key == "Size") { return @tr("Size"); }
+        if (key == "Format") { return @tr("Format"); }
+        if (key == "Source") { return @tr("Source"); }
+        if (key == "Modified") { return @tr("Modified"); }
+        if (key == "Rating") { return @tr("Rating"); }
+        if (key == "Camera") { return @tr("Camera"); }
+        if (key == "Lens") { return @tr("Lens"); }
+        if (key == "Software") { return @tr("Software"); }
+        if (key == "Serial") { return @tr("Serial"); }
+        if (key == "Lens serial") { return @tr("Lens serial"); }
+        if (key == "Exposure") { return @tr("Exposure"); }
+        if (key == "Aperture") { return @tr("Aperture"); }
+        if (key == "ISO") { return @tr("ISO"); }
+        if (key == "Focal length") { return @tr("Focal length"); }
+        if (key == "Focal (35mm)") { return @tr("Focal (35mm)"); }
+        if (key == "Exp. bias") { return @tr("Exp. bias"); }
+        if (key == "Program") { return @tr("Program"); }
+        if (key == "Exp. mode") { return @tr("Exp. mode"); }
+        if (key == "Metering") { return @tr("Metering"); }
+        if (key == "Flash") { return @tr("Flash"); }
+        if (key == "White balance") { return @tr("White balance"); }
+        if (key == "Light source") { return @tr("Light source"); }
+        if (key == "Scene") { return @tr("Scene"); }
+        if (key == "Subject dist.") { return @tr("Subject dist."); }
+        if (key == "Digital zoom") { return @tr("Digital zoom"); }
+        if (key == "Max aperture") { return @tr("Max aperture"); }
+        if (key == "Brightness") { return @tr("Brightness"); }
+        if (key == "Contrast") { return @tr("Contrast"); }
+        if (key == "Saturation") { return @tr("Saturation"); }
+        if (key == "Sharpness") { return @tr("Sharpness"); }
+        if (key == "Sensing") { return @tr("Sensing"); }
+        if (key == "Taken") { return @tr("Taken"); }
+        if (key == "Digitized") { return @tr("Digitized"); }
+        if (key == "Edited") { return @tr("Edited"); }
+        if (key == "Orientation") { return @tr("Orientation"); }
+        if (key == "Color space") { return @tr("Color space"); }
+        if (key == "X resolution") { return @tr("X resolution"); }
+        if (key == "Y resolution") { return @tr("Y resolution"); }
+        if (key == "Res. unit") { return @tr("Res. unit"); }
+        if (key == "Bits/sample") { return @tr("Bits/sample"); }
+        if (key == "Description") { return @tr("Description"); }
+        if (key == "Artist") { return @tr("Artist"); }
+        if (key == "Copyright") { return @tr("Copyright"); }
+        if (key == "Comment") { return @tr("Comment"); }
+        if (key == "Position") { return @tr("Position"); }
+        if (key == "Altitude") { return @tr("Altitude"); }
+        if (key == "File") { return @tr("File"); }
+        if (key == "Archive") { return @tr("Archive"); }
+        if (key == "Clipboard") { return @tr("Clipboard"); }
+        return key;
+    }
+}

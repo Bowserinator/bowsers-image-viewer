@@ -11,8 +11,11 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <portable-file-dialogs.h>
+#include <optional>
 #include <ranges>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <string_view>
@@ -23,6 +26,8 @@
 #include "platform/windows_folder_sort.hpp"
 #include "ui/sidebar/metadata.hpp"
 #include "processing/histogram.hpp"
+#include "processing/hover_info.hpp"
+#include "processing/vectorscope.hpp"
 #include "ui/slint_image.hpp"
 #include "util/cross_platform_dialog.hpp"
 #include "util/screen.hpp"
@@ -49,11 +54,76 @@ channel::Mode to_channel_mode(ChannelMode m) {
         case ChannelMode::AdaptiveBinary: return channel::Mode::AdaptiveBinary;
         case ChannelMode::Superpixels: return channel::Mode::Superpixels;
         case ChannelMode::HighPass: return channel::Mode::HighPass;
-        case ChannelMode::Lsb0: return channel::Mode::Lsb0;
-        case ChannelMode::Lsb1: return channel::Mode::Lsb1;
+        case ChannelMode::Lsb: return channel::Mode::Lsb;
+        case ChannelMode::Alpha: return channel::Mode::Alpha;
+        case ChannelMode::Median: return channel::Mode::Median;
+        case ChannelMode::Clahe: return channel::Mode::Clahe;
+        case ChannelMode::Threshold: return channel::Mode::Threshold;
+        case ChannelMode::HueSweep: return channel::Mode::HueSweep;
+        case ChannelMode::LumSweep: return channel::Mode::LumSweep;
+        case ChannelMode::Vectorscope: return channel::Mode::RGB;
         case ChannelMode::Rgb:
         default: return channel::Mode::RGB;
     }
+}
+
+channel::Params to_params(const FilterParams& p) {
+    channel::Params out;
+    out.high_pass_radius        = std::clamp(p.high_pass_radius, 0.5f, 20.0f);
+    out.dog_fine                = std::clamp(p.dog_fine, 0.2f, 5.0f);
+    out.dog_coarse              = std::clamp(p.dog_coarse, 1.0f, 20.0f);
+    out.sobel_smoothing         = std::clamp(p.sobel_smoothing, 0.3f, 5.0f);
+    out.adaptive_block_percent  = std::clamp(p.adaptive_block_percent, 0.5f, 25.0f);
+    out.adaptive_offset         = std::clamp(p.adaptive_offset, 0.0f, 40.0f);
+    out.superpixel_count        = std::clamp(p.superpixel_count, 4, 400);
+    out.superpixel_iterations   = std::clamp(p.superpixel_iterations, 1, 30);
+    out.superpixel_compactness  = std::clamp(p.superpixel_compactness, 0.02f, 0.6f);
+    out.lsb_bit                 = std::clamp(p.lsb_bit, 0, 1);
+    out.median_radius           = std::clamp(p.median_radius, 1, 5);
+    out.clahe_tile              = std::clamp(p.clahe_tile, 16, 256);
+    out.clahe_clip              = std::clamp(p.clahe_clip, 1.0f, 10.0f);
+    out.threshold_value         = std::clamp(p.threshold_value, 0, 255);
+    out.threshold_luma          = p.threshold_luma;
+    out.hue_center              = std::clamp(p.hue_center, 0.0f, 360.0f);
+    out.hue_width               = std::clamp(p.hue_width, 0.0f, 360.0f);
+    out.hue_hide_outside        = p.hue_hide_outside;
+    out.lum_center              = std::clamp(p.lum_center, 0.0f, 255.0f);
+    out.lum_width               = std::clamp(p.lum_width, 0.0f, 255.0f);
+    out.lum_hide_outside        = p.lum_hide_outside;
+    return out;
+}
+
+// One line, fixed field order, for the settings store.
+std::string serialize_params(const FilterParams& p) {
+    return std::format("{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}", p.high_pass_radius, p.dog_fine, p.dog_coarse,
+        p.sobel_smoothing, p.adaptive_block_percent, p.adaptive_offset, p.superpixel_count, p.superpixel_iterations,
+        p.superpixel_compactness, p.lsb_bit, p.median_radius, p.clahe_tile, p.clahe_clip, p.threshold_value,
+        p.threshold_luma ? 1 : 0, p.hue_center, p.hue_width, p.hue_hide_outside ? 1 : 0, p.lum_center, p.lum_width,
+        p.lum_hide_outside ? 1 : 0);
+}
+
+std::optional<FilterParams> parse_params(const std::string& text, FilterParams p) {
+    std::istringstream in(text);
+    int luma = 0;
+    in >> p.high_pass_radius >> p.dog_fine >> p.dog_coarse >> p.sobel_smoothing >> p.adaptive_block_percent >>
+        p.adaptive_offset >> p.superpixel_count >> p.superpixel_iterations >> p.superpixel_compactness >> p.lsb_bit >>
+        p.median_radius >> p.clahe_tile >> p.clahe_clip >> p.threshold_value >> luma;
+    if (in.fail())
+        return std::nullopt;
+    p.threshold_luma = luma != 0;
+
+    // Settings saved before the sweep views existed stop here.
+    float hue_center = 0.0f, hue_width = 0.0f, lum_center = 0.0f, lum_width = 0.0f;
+    int hue_hide = 0, lum_hide = 0;
+    if (in >> hue_center >> hue_width >> hue_hide >> lum_center >> lum_width >> lum_hide) {
+        p.hue_center       = hue_center;
+        p.hue_width        = hue_width;
+        p.hue_hide_outside = hue_hide != 0;
+        p.lum_center       = lum_center;
+        p.lum_width        = lum_width;
+        p.lum_hide_outside = lum_hide != 0;
+    }
+    return p;
 }
 
 // Background thumbnail job priorities.
@@ -121,11 +191,56 @@ std::string source_extension_lower(const ImageSource& src) {
             using T = std::decay_t<decltype(s)>;
             if constexpr (std::is_same_v<T, FileSource>)
                 return s.path.extension().string();
-            else
+            else if constexpr (std::is_same_v<T, ArchiveSource>)
                 return std::filesystem::path(s.entry_name).extension().string();
+            else
+                return std::string();
         },
         src);
     return butil::lower(name);
+}
+
+std::shared_ptr<const colors::RgbaBuffer> read_clipboard_image() {
+    if (!clip::has(clip::image_format()))
+        return nullptr;
+    clip::image img;
+    if (!clip::get_image(img))
+        return nullptr;
+    const clip::image_spec& spec = img.spec();
+    if (spec.bits_per_pixel != 32 || spec.width == 0 || spec.height == 0)
+        return nullptr;
+
+    auto out    = std::make_shared<colors::RgbaBuffer>();
+    out->width  = static_cast<int>(spec.width);
+    out->height = static_cast<int>(spec.height);
+    out->pixels.resize(out->pixel_count() * kBYTES_PER_PIXEL);
+    const auto channel = [](std::uint32_t c, unsigned long mask, unsigned long shift) {
+        return static_cast<std::uint8_t>((c & mask) >> shift);
+    };
+    for (unsigned long y = 0; y < spec.height; ++y) {
+        const auto* row = reinterpret_cast<const std::uint8_t*>(img.data()) + y * spec.bytes_per_row;
+        std::uint8_t* dst       = out->pixels.data() + y * spec.width * kBYTES_PER_PIXEL;
+        for (unsigned long x = 0; x < spec.width; ++x, dst += kBYTES_PER_PIXEL) {
+            std::uint32_t c;
+            std::memcpy(&c, row + x * sizeof(c), sizeof(c));
+            dst[0] = channel(c, spec.red_mask, spec.red_shift);
+            dst[1] = channel(c, spec.green_mask, spec.green_shift);
+            dst[2] = channel(c, spec.blue_mask, spec.blue_shift);
+            dst[3] = spec.alpha_mask ? channel(c, spec.alpha_mask, spec.alpha_shift) : 255;
+        }
+    }
+    return out;
+}
+
+bool has_transparent_pixels(const colors::RgbaBuffer& buf) {
+    for (std::size_t i = 3; i < buf.pixels.size(); i += kBYTES_PER_PIXEL)
+        if (buf.pixels[i] != 255)
+            return true;
+    return false;
+}
+
+std::string to_std(const slint::SharedString& s) {
+    return std::string(std::string_view(s));
 }
 
 const char* bool_str(bool v) noexcept {
@@ -166,7 +281,7 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     gpu_hooks.show_tiled   = [this](slint::Image image) { m_window->set_tiled_image(std::move(image)); };
     gpu_hooks.availability = [this](bool available) { m_window->set_gpu_view_available(available); };
     gpu_hooks.rejected     = [this](std::shared_ptr<const colors::RgbaBuffer> pixels) {
-        if (pixels && (!m_window->get_video_active() || m_video->animation_playing()))
+        if (pixels)
             m_window->set_current_image(to_slint_image(*pixels));
     };
     m_gpu = std::make_unique<GpuImageView>(m_window->window(), std::move(gpu_hooks));
@@ -175,21 +290,16 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
         // Non-blocking OS notification rather than a modal: this shouldn't
         // stop the user from getting into the app, just tell them why their
         // settings just reset.
-        pfd::notify("Settings reset",
-            "Your saved settings were corrupted and have been reset to defaults.\nThe old file was kept at:\n" +
-                m_store->recovery_backup_path().string(),
+        const auto& strings = m_window->global<Strings>();
+        pfd::notify(to_std(strings.get_settings_reset_title()),
+            to_std(strings.invoke_settings_reset_message(
+                slint::SharedString(m_store->recovery_backup_path().string()))),
             pfd::icon::warning);
     }
     apply_persisted_state();
 
     m_window->on_request_open([this] {
-        // "*.png *.jpg ..." straight from the extension list (images + videos).
-        const auto globs = butil::join(
-            kALL_EXTENSIONS | std::views::transform([](std::string_view e) { return "*" + std::string(e); }), " ");
-        pfd::open_file dialog(
-            "Open Image or Video", m_last_open_directory.string(), {"Media Files", globs, "All Files", "*"},
-            pfd::opt::multiselect);
-        auto result = dialog.result();
+        auto result = pick_media_files();
         remember_open_directory(result);
         if (result.size() > 1)
             open_files(std::vector<std::filesystem::path>(result.begin(), result.end()));
@@ -200,19 +310,22 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
         // Whatever's already on screen always has a tab by this point (see
         // apply_main_document()), so there's nothing to seed here -- just
         // add the newly picked file(s) as additional tabs.
-        const auto globs = butil::join(
-            kALL_EXTENSIONS | std::views::transform([](std::string_view e) { return "*" + std::string(e); }), " ");
-        pfd::open_file dialog(
-            "Open Image or Video", m_last_open_directory.string(), {"Media Files", globs, "All Files", "*"},
-            pfd::opt::multiselect);
-        auto result = dialog.result();
+        const auto result = pick_media_files();
         remember_open_directory(result);
         for (const auto& r : result)
             add_tab(std::filesystem::path(r));
     });
+    m_window->on_request_show_hover_info_changed([this](bool) { persist_state(); });
+    m_window->on_request_hover_info([this](bool inside, int x, int y) { update_hover_info(inside, x, y); });
+    m_window->on_request_paste([this] { paste_clipboard_image(); });
     m_window->on_request_tab_clicked([this](int i) { switch_tab(i); });
     m_window->on_request_tab_closed([this](int i) { close_tab(i); });
     m_window->on_request_tab_moved([this](int from, int to) { reorder_tab(from, to); });
+    m_window->on_request_close_current_tab([this] { close_tab(m_active_tab); });
+    m_window->on_request_restore_closed_tab([this] { restore_closed_tab(); });
+    m_window->on_request_cycle_tab([this](int direction) { cycle_tab(direction); });
+    m_window->on_request_select_tab([this](int number) { select_tab_number(number); });
+    m_window->on_request_move_current_tab([this](int direction) { move_active_tab(direction); });
     m_window->on_request_prev([this] { go_prev(); });
     m_window->on_request_next([this] { go_next(); });
     m_window->on_request_first([this] { go_first(); });
@@ -237,30 +350,34 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     m_window->on_request_copy([this] {
         if (!m_doc)
             return;
-
-        auto buf = m_doc->view(m_channel_mode);
-        if (m_heatmap_enabled)
-            buf = channel::apply_heatmap(buf);
-        buf = colors::apply_orientation(
-            buf, m_window->get_rotation(), m_window->get_flip_h(), m_window->get_flip_v());
-
-        std::thread([buf = std::move(buf)] {
-            clip::image_spec spec;
-            spec.width          = buf.width;
-            spec.height         = buf.height;
-            spec.bits_per_pixel = 32;
-            spec.bytes_per_row  = buf.width * 4;
-            spec.red_mask       = 0x000000FF;
-            spec.green_mask     = 0x0000FF00;
-            spec.blue_mask      = 0x00FF0000;
-            spec.alpha_mask     = 0xFF000000;
-            spec.red_shift      = 0;
-            spec.green_shift    = 8;
-            spec.blue_shift     = 16;
-            spec.alpha_shift    = 24;
-            clip::image img(buf.pixels.data(), spec);
-            clip::set_image(img);
-        }).detach();
+        // The picture on screen is what gets copied: with an analysis view or
+        // heatmap active that only exists on the GPU, so ask for it back.
+        auto copy = [this](std::shared_ptr<const colors::RgbaBuffer> shown) {
+            const auto& base = shown ? *shown : m_doc->pixels();
+            auto buf         = colors::apply_orientation(
+                base, m_window->get_rotation(), m_window->get_flip_h(), m_window->get_flip_v());
+            std::thread([buf = std::move(buf)] {
+                clip::image_spec spec;
+                spec.width          = buf.width;
+                spec.height         = buf.height;
+                spec.bits_per_pixel = 32;
+                spec.bytes_per_row  = buf.width * 4;
+                spec.red_mask       = 0x000000FF;
+                spec.green_mask     = 0x0000FF00;
+                spec.blue_mask      = 0x00FF0000;
+                spec.alpha_mask     = 0xFF000000;
+                spec.red_shift      = 0;
+                spec.green_shift    = 8;
+                spec.blue_shift     = 16;
+                spec.alpha_shift    = 24;
+                clip::image img(buf.pixels.data(), spec);
+                clip::set_image(img);
+            }).detach();
+        };
+        if (m_gpu->usable())
+            m_gpu->read_filtered(std::move(copy));
+        else
+            copy(nullptr);
     });
     m_window->on_request_video_toggle_pause([this] { m_video->toggle_pause(); });
     m_window->on_request_video_step([this](int direction) { m_video->step(direction); });
@@ -284,6 +401,8 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     m_toasts = std::make_unique<ToastQueue>(m_window);
     m_window->on_request_rate([this](int stars) { rate_current(stars); });
     m_window->on_request_undo([this] { undo_last_rating(); });
+    m_window->on_request_filter_params_changed([this] { apply_effect(); });
+    m_window->on_request_filter_params_committed([this] { persist_state(); });
     m_window->on_request_remember_zoom_changed([this](bool enabled) {
         m_remember_zoom = enabled;
         persist_state();
@@ -299,7 +418,7 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     m_window->on_request_print([this] {
         if (!m_doc)
             return;
-        auto buf = m_doc->view(channel::Mode::RGB);
+        auto buf = m_doc->pixels();
         std::thread([buf = std::move(buf)] { (void)platform::print_image(buf); }).detach();
     });
     m_window->on_request_open_folder([this] {
@@ -385,6 +504,18 @@ void AppController::apply_persisted_state() {
         if (auto b = butil::str_to<bool>(*v))
             m_window->set_dark_mode(*b);
     }
+    if (auto v = m_store->get(kSTORE_KEY_FILTER_PARAMS)) {
+        if (auto params = parse_params(*v, m_window->get_filter_params()))
+            m_window->set_filter_params(*params);
+    }
+    if (auto v = m_store->get(kSTORE_KEY_FILTER_PANEL_POS)) {
+        std::istringstream in(*v);
+        float fx = 0.0f, fy = 0.0f;
+        if (in >> fx >> fy) {
+            m_window->set_filter_panel_fx(std::clamp(fx, 0.0f, 1.0f));
+            m_window->set_filter_panel_fy(std::clamp(fy, 0.0f, 1.0f));
+        }
+    }
     if (auto v = m_store->get(kSTORE_KEY_REMEMBER_ZOOM)) {
         if (auto b = butil::str_to<bool>(*v)) {
             m_remember_zoom = *b;
@@ -396,6 +527,10 @@ void AppController::apply_persisted_state() {
             m_only_images = *b;
             m_window->set_only_images(*b);
         }
+    }
+    if (auto v = m_store->get(kSTORE_KEY_SHOW_HOVER_INFO)) {
+        if (auto b = butil::str_to<bool>(*v))
+            m_window->set_show_hover_info(*b);
     }
     if (auto v = m_store->get(kSTORE_KEY_VIDEO_VOLUME)) {
         if (auto n = butil::str_to<double>(*v))
@@ -443,8 +578,12 @@ void AppController::persist_state() {
     m_store->set(kSTORE_KEY_BG_COLOR_MODE, std::to_string(static_cast<int>(m_bg_color_mode)));
     m_store->set(kSTORE_KEY_SORT_OPTION, std::to_string(static_cast<int>(m_sort_mode)));
     m_store->set(kSTORE_KEY_SORT_DESCENDING, bool_str(m_sort_descending));
+    m_store->set(kSTORE_KEY_FILTER_PARAMS, serialize_params(m_window->get_filter_params()));
+    m_store->set(kSTORE_KEY_FILTER_PANEL_POS,
+        std::format("{} {}", m_window->get_filter_panel_fx(), m_window->get_filter_panel_fy()));
     m_store->set(kSTORE_KEY_REMEMBER_ZOOM, bool_str(m_remember_zoom));
     m_store->set(kSTORE_KEY_ONLY_IMAGES, bool_str(m_only_images));
+    m_store->set(kSTORE_KEY_SHOW_HOVER_INFO, bool_str(m_window->get_show_hover_info()));
     m_store->set(kSTORE_KEY_VIDEO_VOLUME, std::to_string(m_video->volume()));
     m_store->set(kSTORE_KEY_VIDEO_TIME_REMAINING, bool_str(m_video->time_display_remaining()));
 
@@ -519,6 +658,7 @@ void AppController::clear_viewport_image() {
     m_has_transparency = false;
     drop_display_pixels();
     update_histogram_overlay();
+    update_vectorscope_overlay();
     m_window->set_current_image(slint::Image());
     m_window->set_has_transparency(false);
     m_window->set_checkerboard_image(slint::Image());
@@ -545,11 +685,22 @@ void AppController::show_empty_state(std::string_view message) {
     materialize_default_thumb_window();
 }
 
-const char* AppController::empty_viewport_message() const {
+std::vector<std::string> AppController::pick_media_files() {
+    const auto& strings = m_window->global<Strings>();
+    // "*.png *.jpg ..." straight from the extension list (images + videos).
+    const auto globs = butil::join(
+        kALL_EXTENSIONS | std::views::transform([](std::string_view e) { return "*" + std::string(e); }), " ");
+    pfd::open_file dialog(to_std(strings.get_open_dialog_title()), m_last_open_directory.string(),
+        {to_std(strings.get_media_files()), globs, to_std(strings.get_all_files()), "*"}, pfd::opt::multiselect);
+    return dialog.result();
+}
+
+std::string AppController::empty_viewport_message() const {
+    const auto& strings = m_window->global<Strings>();
     // Favorites-filter empty label takes precedence over "no images in folder".
     if (m_filter_favorites)
-        return m_favorites.empty() ? "No favorites" : "No favorites in current directory";
-    return "No images";
+        return to_std(m_favorites.empty() ? strings.get_no_favorites() : strings.get_no_favorites_in_directory());
+    return to_std(strings.get_no_images());
 }
 
 std::optional<slint::LogicalSize> AppController::monitor_logical_size() const {
@@ -696,7 +847,7 @@ void AppController::set_bg_color_mode(BgColorMode mode) {
 void AppController::invalidate_sibling_caches() {
     ++m_folder_gen;
     m_loader.clear();
-    m_thumb_cache.assign(m_dir->siblings().size(), std::nullopt);
+    m_thumb_cache.assign(m_dir ? m_dir->siblings().size() : 0, std::nullopt);
     m_thumb_lru.clear();
     m_thumb_lru_pos.clear();
 }
@@ -753,6 +904,8 @@ void AppController::set_filter_favorites(bool enabled) {
 
 void AppController::apply_visible_filter(bool force_reload) {
     if (!m_dir) {
+        if (m_doc && std::holds_alternative<MemorySource>(m_doc->source()))
+            return;
         if (m_filter_favorites)
             show_empty_state();
         else {
@@ -876,12 +1029,12 @@ void AppController::rate_current(int stars) {
         return;
     const auto* file = std::get_if<FileSource>(&m_dir->current());
     if (!file || !rating::supported(file->path)) {
-        m_toasts->show("Rating isn't supported for this file type", ToastKind::Error);
+        m_toasts->show(to_std(m_window->global<Strings>().get_rating_unsupported()), ToastKind::Error);
         return;
     }
     const auto before = rating::read(file->path);
     if (!before || !rating::write(file->path, rating::from_stars(stars))) {
-        m_toasts->show("Couldn't change rating", ToastKind::Error);
+        m_toasts->show(to_std(m_window->global<Strings>().get_rating_failed()), ToastKind::Error);
         return;
     }
 
@@ -890,8 +1043,11 @@ void AppController::rate_current(int stars) {
         m_rating_history.erase(m_rating_history.begin());
     const int id = m_next_rating_id++;
     m_rating_history.push_back(RatingChange{id, file->path, *before});
+    refresh_metadata();
     constexpr int kRatingToastMs = 2500;
-    m_toasts->show("Rated", ToastKind::Success, stars, "UNDO", [this, id] { undo_rating_change(id); }, kRatingToastMs);
+    const auto& strings = m_window->global<Strings>();
+    m_toasts->show(to_std(strings.get_rated()), ToastKind::Success, stars, to_std(strings.get_undo()),
+        [this, id] { undo_rating_change(id); }, kRatingToastMs);
 }
 
 void AppController::undo_rating_change(int id) {
@@ -900,10 +1056,13 @@ void AppController::undo_rating_change(int id) {
         return;
     const auto change = std::move(*it);
     m_rating_history.erase(it);
-    if (rating::write(change.path, change.before))
-        m_toasts->show("Rating change undone", ToastKind::Info);
-    else
-        m_toasts->show("Couldn't undo rating change", ToastKind::Error);
+    if (rating::write(change.path, change.before)) {
+        const auto* current = m_dir ? std::get_if<FileSource>(&m_dir->current()) : nullptr;
+        if (current && current->path == change.path)
+            refresh_metadata();
+        m_toasts->show(to_std(m_window->global<Strings>().get_rating_undone()), ToastKind::Info);
+    } else
+        m_toasts->show(to_std(m_window->global<Strings>().get_rating_undo_failed()), ToastKind::Error);
 }
 
 void AppController::undo_last_rating() {
@@ -911,15 +1070,26 @@ void AppController::undo_last_rating() {
         undo_rating_change(m_rating_history.back().id);
 }
 
+void AppController::refresh_metadata() {
+    if (!m_doc)
+        return;
+    const auto meta = sidebar::collect_metadata(
+        m_doc->source(), display_name(m_doc->source()), m_doc->width(), m_doc->height());
+    m_window->set_current_file_size(slint::SharedString(meta.size));
+    set_metadata_rows(meta.rows);
+}
+
 void AppController::set_metadata_rows(const std::vector<sidebar::MetadataRow>& rows) {
     std::vector<MetaItem> items;
     items.reserve(rows.size());
     std::size_t widest_label = std::string_view("Encoding").size();
+    const auto& strings = m_window->global<Strings>();
+    const auto tr       = [&](const std::string& key) { return strings.invoke_metadata_text(slint::SharedString(key)); };
     for (const auto& r : rows) {
         MetaItem item;
         item.kind  = static_cast<int>(r.kind);
-        item.label = slint::SharedString(r.label);
-        item.value = slint::SharedString(r.value);
+        item.label = tr(r.label);
+        item.value = r.translate_value ? tr(r.value) : slint::SharedString(r.value);
         item.stars = r.stars;
         // Headers span the row instead of using the label column.
         if (r.kind != sidebar::MetadataRow::Kind::Header)
@@ -1000,7 +1170,7 @@ void AppController::open_path(const std::filesystem::path& path) {
     if (!dir) {
         butil::log.error("Could not open '{}'", path.string());
         const auto name = open_target_name(path);
-        show_empty_state("File not found: " + name);
+        show_empty_state(to_std(m_window->global<Strings>().invoke_file_not_found(slint::SharedString(name))));
         m_window->set_current_filename(slint::SharedString(name));
         return;
     }
@@ -1009,7 +1179,8 @@ void AppController::open_path(const std::filesystem::path& path) {
         // archive entry the listing skipped): show an error rather than
         // falling through to whatever image happens to come first.
         const auto name = open_target_name(path);
-        adopt_directory(std::move(dir), "Unsupported file type: " + name);
+        adopt_directory(std::move(dir),
+            to_std(m_window->global<Strings>().invoke_unsupported_file_type(slint::SharedString(name))));
         m_window->set_current_filename(slint::SharedString(name));
         return;
     }
@@ -1042,12 +1213,14 @@ std::optional<std::filesystem::path> AppController::current_open_path() const {
     if (!m_doc)
         return std::nullopt;
     return std::visit(
-        [](const auto& s) -> std::filesystem::path {
+        [](const auto& s) -> std::optional<std::filesystem::path> {
             using T = std::decay_t<decltype(s)>;
             if constexpr (std::is_same_v<T, FileSource>)
                 return s.path;
-            else
+            else if constexpr (std::is_same_v<T, ArchiveSource>)
                 return s.archive_path;
+            else
+                return std::nullopt;
         },
         m_doc->source());
 }
@@ -1057,7 +1230,7 @@ void AppController::rebuild_tab_model() {
     entries.reserve(m_tabs.size());
     for (std::size_t i = 0; i < m_tabs.size(); ++i) {
         TabEntry e;
-        e.name       = slint::SharedString(m_tabs[i].path.filename().string());
+        e.name       = slint::SharedString(m_tabs[i].pixels ? m_tabs[i].name : m_tabs[i].path.filename().string());
         e.path       = slint::SharedString(m_tabs[i].path.string());
         e.is_current = (static_cast<int>(i) == m_active_tab);
         entries.push_back(std::move(e));
@@ -1074,7 +1247,7 @@ void AppController::sync_active_tab() {
     // one, opened before the user ever touches the tab bar -- so the bar
     // never shows a blank strip while an image is displayed.
     if (m_tabs.empty()) {
-        m_tabs.push_back(TabInfo{*p});
+        m_tabs.push_back(TabInfo{*p, nullptr, {}});
         m_active_tab = 0;
         rebuild_tab_model();
         return;
@@ -1082,24 +1255,73 @@ void AppController::sync_active_tab() {
 
     if (m_active_tab < 0 || m_active_tab >= static_cast<int>(m_tabs.size()))
         return;
-    if (*p == m_tabs[static_cast<std::size_t>(m_active_tab)].path)
+    auto& tab = m_tabs[static_cast<std::size_t>(m_active_tab)];
+    if (!tab.pixels && *p == tab.path)
         return;
-    m_tabs[static_cast<std::size_t>(m_active_tab)].path = *p;
+    tab.pixels.reset();
+    tab.path = *p;
     rebuild_tab_model();
 }
 
 void AppController::add_tab(const std::filesystem::path& path) {
-    m_tabs.push_back(TabInfo{path});
+    m_tabs.push_back(TabInfo{path, nullptr, {}});
     m_active_tab = static_cast<int>(m_tabs.size()) - 1;
     open_path(path);
     rebuild_tab_model();
+}
+
+void AppController::paste_clipboard_image() {
+    auto pixels = read_clipboard_image();
+    if (!pixels) {
+        m_toasts->show(to_std(m_window->global<Strings>().get_clipboard_no_image()), ToastKind::Error);
+        return;
+    }
+    add_memory_tab(std::move(pixels));
+}
+
+void AppController::add_memory_tab(std::shared_ptr<const colors::RgbaBuffer> pixels) {
+    TabInfo tab;
+    tab.pixels = std::move(pixels);
+    tab.name   = to_std(m_window->global<Strings>().get_clipboard_image_title());
+    m_tabs.push_back(std::move(tab));
+    m_active_tab = static_cast<int>(m_tabs.size()) - 1;
+    show_tab(m_active_tab);
+    rebuild_tab_model();
+}
+
+void AppController::show_tab(int index) {
+    const auto& tab = m_tabs[static_cast<std::size_t>(index)];
+    if (tab.pixels)
+        show_memory_image(tab.name, tab.pixels);
+    else
+        open_path(tab.path);
+}
+
+void AppController::show_memory_image(std::string name, std::shared_ptr<const colors::RgbaBuffer> pixels) {
+    ++m_load_seq;  // ignore in-flight main loads
+    m_window->set_image_loading(false);
+    m_video->stop();
+    m_current_file_deleted       = false;
+    m_deleted_file_has_successor = false;
+    m_deleted_file_position      = 0;
+    m_dir.reset();
+    invalidate_sibling_caches();
+    rebuild_visible();
+    m_showing_empty = false;
+    m_window->set_viewport_message(slint::SharedString());
+    m_window->set_thumb_entries_total(0);
+    materialize_default_thumb_window();
+    m_window->set_thumb_current_index(0);
+
+    m_doc = ImageDocument::from_pixels(MemorySource{std::move(name)}, std::move(pixels));
+    present_document();
 }
 
 void AppController::switch_tab(int index) {
     if (index < 0 || index >= static_cast<int>(m_tabs.size()) || index == m_active_tab)
         return;
     m_active_tab = index;
-    open_path(m_tabs[static_cast<std::size_t>(index)].path);
+    show_tab(index);
     rebuild_tab_model();
 }
 
@@ -1107,6 +1329,10 @@ void AppController::close_tab(int index) {
     if (index < 0 || index >= static_cast<int>(m_tabs.size()))
         return;
     const bool was_active = (index == m_active_tab);
+    constexpr std::size_t max_closed_tabs = 25;
+    m_closed_tabs.emplace_back(index, std::move(m_tabs[static_cast<std::size_t>(index)]));
+    if (m_closed_tabs.size() > max_closed_tabs)
+        m_closed_tabs.erase(m_closed_tabs.begin());
     m_tabs.erase(m_tabs.begin() + index);
 
     if (m_tabs.empty()) {
@@ -1117,11 +1343,46 @@ void AppController::close_tab(int index) {
     }
     if (was_active) {
         m_active_tab = std::min(index, static_cast<int>(m_tabs.size()) - 1);
-        open_path(m_tabs[static_cast<std::size_t>(m_active_tab)].path);
+        show_tab(m_active_tab);
     } else if (index < m_active_tab) {
         --m_active_tab;
     }
     rebuild_tab_model();
+}
+
+void AppController::restore_closed_tab() {
+    if (m_closed_tabs.empty())
+        return;
+    auto [index, tab] = std::move(m_closed_tabs.back());
+    m_closed_tabs.pop_back();
+
+    index = std::clamp(index, 0, static_cast<int>(m_tabs.size()));
+    m_tabs.insert(m_tabs.begin() + index, std::move(tab));
+    m_active_tab = index;
+    show_tab(index);
+    rebuild_tab_model();
+}
+
+void AppController::cycle_tab(int direction) {
+    const auto n = static_cast<int>(m_tabs.size());
+    if (n < 2)
+        return;
+    switch_tab((m_active_tab + direction + n) % n);
+}
+
+void AppController::select_tab_number(int number) {
+    const auto n = static_cast<int>(m_tabs.size());
+    if (n == 0)
+        return;
+    // As in browsers, 9 always means the last tab.
+    switch_tab(number >= 9 ? n - 1 : number - 1);
+}
+
+void AppController::move_active_tab(int direction) {
+    const auto n = static_cast<int>(m_tabs.size());
+    if (n < 2 || m_active_tab < 0)
+        return;
+    reorder_tab(m_active_tab, (m_active_tab + direction + n) % n);
 }
 
 void AppController::reorder_tab(int from, int to) {
@@ -1230,10 +1491,16 @@ void AppController::go_last() {
 void AppController::set_channel_mode(ChannelMode mode) {
     m_channel_mode       = to_channel_mode(mode);
     m_histogram_enabled  = mode == ChannelMode::Histogram;
+    m_vectorscope_enabled = mode == ChannelMode::Vectorscope;
     update_histogram_overlay();
-    if (m_video->set_view(m_channel_mode, m_heatmap_enabled))
-        return;  // a live video frame is on screen and was re-rendered
-    show_document_pixels();
+    update_vectorscope_overlay();
+    apply_effect();
+    if (!m_gpu->usable())
+        show_document_pixels();
+}
+
+void AppController::apply_effect() {
+    m_gpu->set_effect(m_channel_mode, m_heatmap_enabled, to_params(m_window->get_filter_params()));
 }
 
 void AppController::set_fit_mode(bool fit) {
@@ -1247,9 +1514,9 @@ void AppController::set_fit_mode(bool fit) {
 
 void AppController::set_heatmap(bool enabled) {
     m_heatmap_enabled = enabled;
-    if (m_video->set_view(m_channel_mode, m_heatmap_enabled))
-        return;  // a live video frame is on screen and was re-rendered
-    show_document_pixels();
+    apply_effect();
+    if (!m_gpu->usable())
+        show_document_pixels();
 }
 
 void AppController::refresh_current_image() {
@@ -1341,7 +1608,8 @@ void AppController::apply_main_document(MainLoadResult&& res) {
         // show" states (e.g. "No favorites in current directory"), naming
         // the file that failed.
         clear_viewport_image();
-        m_window->set_viewport_message(slint::SharedString("Failed to load: " + display_name(source)));
+        m_window->set_viewport_message(
+            m_window->global<Strings>().invoke_failed_to_load(slint::SharedString(display_name(source))));
         m_window->set_current_filename(slint::SharedString(display_name(source)));
         if (auto d = display_index_of(res.index))
             m_window->set_thumb_current_index(static_cast<int>(*d));
@@ -1351,10 +1619,23 @@ void AppController::apply_main_document(MainLoadResult&& res) {
     m_window->set_viewport_message(slint::SharedString());
     m_doc = std::move(res.doc);
 
-    show_document_pixels();
-    update_histogram_overlay();
     if (res.thumb && thumbstrip_active())
         insert_thumb(res.index, to_slint_image(std::move(*res.thumb)));
+    present_document();
+    if (auto d = display_index_of(res.index))
+        m_window->set_thumb_current_index(static_cast<int>(*d));
+
+    // Videos and animated GIFs/WebPs: the still on screen is a poster / first
+    // frame; this swaps in live playback (no-op for ordinary images).
+    m_video->start(m_doc->source());
+
+    sync_active_tab();
+}
+
+void AppController::present_document() {
+    show_document_pixels();
+    update_histogram_overlay();
+    update_vectorscope_overlay();
 
     if (m_remember_zoom && !m_window->get_fit_mode()) {
         // Keep the zoom level, but centre the new image at it: the old pan
@@ -1374,8 +1655,6 @@ void AppController::apply_main_document(MainLoadResult&& res) {
     m_window->set_flip_h(false);
     m_window->set_flip_v(false);
     m_window->set_current_filename(slint::SharedString(display_name(m_doc->source())));
-    if (auto d = display_index_of(res.index))
-        m_window->set_thumb_current_index(static_cast<int>(*d));
     m_window->set_image_width(m_doc->width());
     m_window->set_image_height(m_doc->height());
     m_window->set_interpolation_mode(
@@ -1386,7 +1665,9 @@ void AppController::apply_main_document(MainLoadResult&& res) {
                   "archive: " + std::get<ArchiveSource>(m_doc->source()).archive_path.filename().string())
             : slint::SharedString(""));
 
-    m_has_transparency = butil::contains(kTRANSPARENT_EXTENSIONS, source_extension_lower(m_doc->source()));
+    m_has_transparency = std::holds_alternative<MemorySource>(m_doc->source())
+        ? has_transparent_pixels(m_doc->pixels())
+        : butil::contains(kTRANSPARENT_EXTENSIONS, source_extension_lower(m_doc->source()));
     m_window->set_has_transparency(m_has_transparency);
     m_last_checker_cell = 0;
     m_last_checker_w    = 0;
@@ -1394,18 +1675,8 @@ void AppController::apply_main_document(MainLoadResult&& res) {
     if (!m_has_transparency)
         m_window->set_checkerboard_image(slint::Image());
 
-    const auto meta = sidebar::collect_metadata(
-        m_doc->source(), display_name(m_doc->source()), m_doc->width(), m_doc->height());
-    m_window->set_current_file_size(slint::SharedString(meta.size));
-    set_metadata_rows(meta.rows);
+    refresh_metadata();
     update_favorite_button();
-
-    // Videos and animated GIFs/WebPs: the still on screen is a poster / first
-    // frame; this swaps in live playback (no-op for ordinary images).
-    m_video->set_view(m_channel_mode, m_heatmap_enabled);
-    m_video->start(m_doc->source());
-
-    sync_active_tab();
 }
 
 bool AppController::thumbstrip_active() const {
@@ -1614,17 +1885,22 @@ void AppController::sync_thumb_window() {
     on_thumbstrip_scrolled(vx, vw);
 }
 
-std::shared_ptr<const colors::RgbaBuffer> AppController::current_view_pixels() {
-    auto pixels = m_doc->view_shared(m_channel_mode);
-    if (m_heatmap_enabled)
-        return std::make_shared<const colors::RgbaBuffer>(channel::apply_heatmap(*pixels));
-    return pixels;
+void AppController::update_hover_info(bool inside, int x, int y) {
+    if (!inside || !m_doc || x < 0 || y < 0 || x >= m_doc->width() || y >= m_doc->height()) {
+        m_window->set_hover_info_text(slint::SharedString());
+        return;
+    }
+    const auto& buf = m_doc->pixels();
+    const auto* px  = buf.pixels.data()
+        + (static_cast<std::size_t>(y) * static_cast<std::size_t>(buf.width) + static_cast<std::size_t>(x))
+            * kBYTES_PER_PIXEL;
+    m_window->set_hover_info_text(slint::SharedString(hover::format_pixel_info(x, y, m_doc->width(), m_doc->height(), px[0], px[1], px[2], px[3])));
 }
 
 void AppController::show_document_pixels() {
     if (!m_doc)
         return;
-    auto pixels = current_view_pixels();
+    auto pixels = m_doc->pixels_shared();
     if (m_gpu->usable())
         m_gpu->set_source(std::move(pixels));
     else
@@ -1633,9 +1909,6 @@ void AppController::show_document_pixels() {
 
 view::ViewInputs AppController::current_view_inputs() const {
     view::ViewInputs in;
-    // A playing video owns the picture; animations are drawn like stills.
-    if (m_window->get_video_active() && !m_video->animation_playing())
-        return in;
     in.image_w     = m_window->get_image_width();
     in.image_h     = m_window->get_image_height();
     in.view_w      = m_window->get_viewport_w();
@@ -1675,12 +1948,21 @@ std::optional<std::pair<int, int>> AppController::checker_area() const {
         std::max(1, static_cast<int>(std::lround(static_cast<float>(ih) * zoom_frac)))};
 }
 
+void AppController::update_vectorscope_overlay() {
+    if (!m_vectorscope_enabled || !m_doc) {
+        m_window->set_vectorscope_visible(false);
+        return;
+    }
+    m_window->set_vectorscope_plot(to_slint_image(channel::compute_vectorscope(m_doc->pixels())));
+    m_window->set_vectorscope_visible(true);
+}
+
 void AppController::update_histogram_overlay() {
     if (!m_histogram_enabled || !m_doc) {
         m_window->set_histogram_visible(false);
         return;
     }
-    const auto overlay = channel::compute_histogram_overlay(m_doc->view(channel::Mode::RGB));
+    const auto overlay = channel::compute_histogram_overlay(m_doc->pixels());
     m_window->set_histogram_visible(true);
     m_window->set_histogram_path_r(slint::SharedString(overlay.path_r));
     m_window->set_histogram_path_g(slint::SharedString(overlay.path_g));

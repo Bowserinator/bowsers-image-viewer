@@ -20,7 +20,12 @@ struct ArchiveSource {
     std::string entry_name;
 };
 
-using ImageSource = std::variant<FileSource, ArchiveSource>;
+// An image that only exists in memory, such as one pasted from the clipboard.
+struct MemorySource {
+    std::string name;
+};
+
+using ImageSource = std::variant<FileSource, ArchiveSource, MemorySource>;
 
 // Human-readable label used in the status bar / window title.
 inline std::string display_name(const ImageSource& src) {
@@ -29,8 +34,10 @@ inline std::string display_name(const ImageSource& src) {
             using T = std::decay_t<decltype(s)>;
             if constexpr (std::is_same_v<T, FileSource>)
                 return s.path.filename().string();
-            else
+            else if constexpr (std::is_same_v<T, ArchiveSource>)
                 return s.entry_name;
+            else
+                return s.name;
         },
         src);
 }
@@ -40,7 +47,8 @@ inline bool is_archive_entry(const ImageSource& src) {
 }
 
 // Stable identity used for favorites / config. Files are weakly-canonical
-// generic paths; archive entries are `archive::entry`.
+// generic paths; archive entries are `archive::entry`. In-memory images have
+// no identity and return an empty key.
 inline std::string source_key(const ImageSource& src) {
     auto abs_generic = [](const std::filesystem::path& p) {
         std::error_code ec;
@@ -56,8 +64,10 @@ inline std::string source_key(const ImageSource& src) {
             using T = std::decay_t<decltype(s)>;
             if constexpr (std::is_same_v<T, FileSource>)
                 return abs_generic(s.path);
-            else
+            else if constexpr (std::is_same_v<T, ArchiveSource>)
                 return abs_generic(s.archive_path) + "::" + s.entry_name;
+            else
+                return std::string();
         },
         src);
 }

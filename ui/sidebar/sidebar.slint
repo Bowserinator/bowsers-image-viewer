@@ -41,6 +41,9 @@ export component Sidebar inherits Rectangle {
     in-out property <SidebarTab> active-tab: SidebarTab.metadata;
     in-out property <ChannelMode> channel-mode: ChannelMode.rgb;
     in-out property <bool> heatmap-enabled: false;
+    in property <bool> tile-image: false;
+    in property <bool> tile-enabled: true;
+    callback tile-toggled();
     callback channel-mode-changed(ChannelMode);
     callback heatmap-changed(bool);
     callback tab-changed(SidebarTab);
@@ -63,17 +66,17 @@ export component Sidebar inherits Rectangle {
 
         HorizontalLayout {
             TabButton {
-                label: "View";
+                label: @tr("View");
                 active: root.active-tab == SidebarTab.ops;
                 clicked => { root.active-tab = SidebarTab.ops; root.tab-changed(SidebarTab.ops); }
             }
             TabButton {
-                label: "Metadata";
+                label: @tr("Metadata");
                 active: root.active-tab == SidebarTab.metadata;
                 clicked => { root.active-tab = SidebarTab.metadata; root.tab-changed(SidebarTab.metadata); }
             }
             TabButton {
-                label: "Folder";
+                label: @tr("Folder");
                 active: root.active-tab == SidebarTab.folder;
                 clicked => { root.active-tab = SidebarTab.folder; root.tab-changed(SidebarTab.folder); }
             }
@@ -85,6 +88,9 @@ export component Sidebar inherits Rectangle {
             vertical-stretch: 1;
             mode: root.channel-mode;
             heatmap-enabled: root.heatmap-enabled;
+            tile-image: root.tile-image;
+            tile-enabled: root.tile-enabled;
+            tile-toggled => { root.tile-toggled(); }
             mode-changed(m) => {
                 root.channel-mode = m;
                 root.channel-mode-changed(m);

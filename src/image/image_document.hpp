@@ -5,16 +5,19 @@
 
 #include "config.hpp"
 #include "core/source.hpp"
-#include "processing/channel_ops.hpp"
+#include "util/color.hpp"
 
 namespace biv {
 
-// Owns one decoded image plus, at most, one computed non-RGB view: switching
-// to a different mode recomputes and replaces that single spare buffer
-// rather than accumulating one per mode ever visited.
+// Owns one decoded image.
 class ImageDocument {
 public:
     static std::optional<ImageDocument> load(ImageSource source);
+
+    // Wraps already-decoded pixels.
+    static ImageDocument from_pixels(ImageSource source, std::shared_ptr<const colors::RgbaBuffer> pixels) {
+        return ImageDocument(std::move(source), std::move(pixels));
+    }
 
     [[nodiscard]] const ImageSource& source() const noexcept { return m_source; }
 
@@ -25,23 +28,22 @@ public:
     // Pixel-perfect interpolation for small images
     [[nodiscard]] bool should_use_nearest_neighbor() const;
 
-    // Returns (and lazily computes + caches) the RGBA8 buffer for `mode`.
-    const colors::RgbaBuffer& view(channel::Mode mode);
+    [[nodiscard]] const colors::RgbaBuffer& pixels() const noexcept { return *m_original; }
 
     // Same buffer, shared: lets the display keep reading the pixels while the
     // UI moves on to another image. Buffers are immutable once created.
-    [[nodiscard]] std::shared_ptr<const colors::RgbaBuffer> view_shared(channel::Mode mode);
+    [[nodiscard]] std::shared_ptr<const colors::RgbaBuffer> pixels_shared() const noexcept { return m_original; }
 
 private:
     explicit ImageDocument(ImageSource source, colors::RgbaBuffer original)
         : m_source(std::move(source)),
           m_original(std::make_shared<const colors::RgbaBuffer>(std::move(original))) {}
 
+    ImageDocument(ImageSource source, std::shared_ptr<const colors::RgbaBuffer> original)
+        : m_source(std::move(source)), m_original(std::move(original)) {}
+
     ImageSource m_source;
     std::shared_ptr<const colors::RgbaBuffer> m_original;
-
-    channel::Mode m_spare_mode = channel::Mode::RGB;
-    std::shared_ptr<const colors::RgbaBuffer> m_spare;
 };
 
 }  // namespace biv

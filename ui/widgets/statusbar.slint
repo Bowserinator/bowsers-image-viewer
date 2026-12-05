@@ -153,7 +153,7 @@ export component StatusBar inherits Rectangle {
 
             Text {
                 text: root.total-files > 0
-                    ? (root.file-index + 1) + " of " + root.total-files + "  \u{00B7}  " + root.image-width + " x " + root.image-height + "  (" + root.file-size + ")" + (root.mouse-in-image ? "  \u{00B7}  (" + root.mouse-img-x + ", " + root.mouse-img-y + ")" : "")
+                    ? @tr("{} of {}", root.file-index + 1, root.total-files) + "  \u{00B7}  " + root.image-width + " x " + root.image-height + "  (" + root.file-size + ")" + (root.mouse-in-image ? "  \u{00B7}  (" + root.mouse-img-x + ", " + root.mouse-img-y + ")" : "")
                     : root.image-width + " x " + root.image-height + (root.file-size != "" ? "  (" + root.file-size + ")" : "") + (root.mouse-in-image ? "  \u{00B7}  (" + root.mouse-img-x + ", " + root.mouse-img-y + ")" : "");
                 color: Palette.fg-muted;
                 font-size: Metrics.font-size-sm;
@@ -237,7 +237,7 @@ export component StatusBar inherits Rectangle {
                     active: root.fit-mode;
                     button-width: 48px;
                     clicked => { root.fit-clicked(); }
-                    Text { text: "Fit"; color: root.fit-mode ? Palette.bg-app : Palette.fg-muted; font-size: Metrics.font-size-sm; vertical-alignment: center; }
+                    Text { text: @tr("Fit"); color: root.fit-mode ? Palette.bg-app : Palette.fg-muted; font-size: Metrics.font-size-sm; vertical-alignment: center; }
                 }
                 IconButton {
                     active: !root.fit-mode;
@@ -248,7 +248,7 @@ export component StatusBar inherits Rectangle {
                 IconButton {
                     button-width: 48px;
                     clicked => { root.reset-view-clicked(); }
-                    Text { text: "Reset"; color: Palette.fg-muted; font-size: Metrics.font-size-sm; vertical-alignment: center; }
+                    Text { text: @tr("Reset"); color: Palette.fg-muted; font-size: Metrics.font-size-sm; vertical-alignment: center; }
                 }
             }
         }

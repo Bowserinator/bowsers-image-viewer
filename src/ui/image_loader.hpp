@@ -13,7 +13,7 @@
 
 #include "core/source.hpp"
 #include "image/image_document.hpp"
-#include "processing/channel_ops.hpp"
+#include "util/color.hpp"
 
 namespace biv {
 

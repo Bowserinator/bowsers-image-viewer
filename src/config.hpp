@@ -89,25 +89,16 @@ inline constexpr std::array<std::string_view, 9> kTRANSPARENT_EXTENSIONS{
 // ---- RGBA pixel constants ----
 inline constexpr int kBYTES_PER_PIXEL          = 4;
 inline constexpr float kU8_MAX_F               = 255.0f;
-inline constexpr float kU8_MIN_F               = 0.0f;
 inline constexpr double kU8_MAX                = 255.0;
-inline constexpr double kU8_MIN                = 0.0;
 inline constexpr float kMID_GRAY               = 127.5f;
-inline constexpr std::size_t kHEATMAP_LUT_SIZE = 256;
 
-// ---- Luminance weights (Rec. 709) ----
-inline constexpr float kLUMINANCE_R = 0.2126f;
-inline constexpr float kLUMINANCE_G = 0.7152f;
-inline constexpr float kLUMINANCE_B = 0.0722f;
+// ---- Integer luma weights (Rec. 709) ----
 // Integer approximation: 0.2126*256=54, 0.7152*256=183, 0.0722*256=19
 inline constexpr std::uint32_t kLUMA_INT_R     = 54u;
 inline constexpr std::uint32_t kLUMA_INT_G     = 183u;
 inline constexpr std::uint32_t kLUMA_INT_B     = 19u;
 inline constexpr std::uint32_t kLUMA_INT_ROUND = 128u;
 
-// ---- HSV thresholds ----
-inline constexpr double kCHROMA_EPSILON       = 1e-9;
-inline constexpr float kUNIFORM_RANGE_EPSILON = 1e-6f;
 inline constexpr float kSAT_HUE_SATURATION    = 0.5f;
 
 // ---- Gaussian blur ----

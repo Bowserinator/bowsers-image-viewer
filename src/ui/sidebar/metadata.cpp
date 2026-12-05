@@ -10,14 +10,16 @@
 #include <ctime>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
-#include <libexif/exif-data.h>
 #include <optional>
 #include <set>
+#include <string>
 #include <system_error>
 #include <vector>
 
 #include "config.hpp"
+#include "image/exiv2_util.hpp"
 #include "image/rating.hpp"
 #include "util/file.hpp"
 
@@ -40,54 +42,55 @@ std::string format_label(const std::filesystem::path& path) {
 
 // --- EXIF ------------------------------------------------------------------
 
-std::string exif_value(ExifData* d, ExifTag tag) {
-    if (!d)
-        return {};
-    ExifEntry* e = exif_data_get_entry(d, tag);
-    if (!e)
-        return {};
-    char buf[1024] = {};
-    exif_entry_get_value(e, buf, sizeof(buf));
-    return std::string(buf);
+std::string trim(std::string s) {
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\0' || s.back() == '\n' || s.back() == '\r'))
+        s.pop_back();
+    std::size_t i = 0;
+    while (i < s.size() && s[i] == ' ')
+        ++i;
+    return s.substr(i);
+}
+
+const Exiv2::Exifdatum* find_datum(const Exiv2::ExifData& d, const char* key) {
+    const auto it = d.findKey(Exiv2::ExifKey(key));
+    return it == d.end() ? nullptr : &*it;
+}
+
+// Human-readable text for a tag, or empty when absent.
+std::string exif_value(const Exiv2::ExifData& d, const char* key) {
+    const auto* datum = find_datum(d, key);
+    return datum ? trim(datum->print(&d)) : std::string{};
 }
 
 // GPS coordinates are stored as three rationals (degrees/minutes/seconds).
-std::optional<double> gps_component(ExifData* d, ExifTag tag) {
-    if (!d)
-        return std::nullopt;
-    ExifEntry* e = exif_data_get_entry(d, tag);
-    if (!e || e->format != EXIF_FORMAT_RATIONAL || e->size < 3 * sizeof(ExifRational))
+std::optional<double> gps_component(const Exiv2::ExifData& d, const char* key) {
+    const auto* datum = find_datum(d, key);
+    if (!datum || datum->typeId() != Exiv2::unsignedRational || datum->count() < 3)
         return std::nullopt;
 
-    // exif_get_rational() decodes an 8-byte rational at an arbitrary (possibly
-    // unaligned) byte offset and honours the file's actual byte order, unlike
-    // a reinterpret_cast<const ExifRational*> onto raw bytes, which assumes
-    // both natural alignment and native byte order -- neither guaranteed for
-    // EXIF data written by an arbitrary camera.
-    const ExifByteOrder order = exif_data_get_byte_order(d);
-    const ExifRational deg_r  = exif_get_rational(e->data, order);
-    const ExifRational min_r  = exif_get_rational(e->data + sizeof(ExifRational), order);
-    const ExifRational sec_r  = exif_get_rational(e->data + 2 * sizeof(ExifRational), order);
-    const double deg          = deg_r.denominator ? static_cast<double>(deg_r.numerator) / deg_r.denominator : 0.0;
-    const double min          = min_r.denominator ? static_cast<double>(min_r.numerator) / min_r.denominator : 0.0;
-    const double sec = sec_r.denominator ? static_cast<double>(sec_r.numerator) / sec_r.denominator : 0.0;
-    return deg + min / 60.0 + sec / 3600.0;
+    const auto part = [&](std::size_t i) {
+        const auto r = datum->toRational(i);
+        return r.second ? static_cast<double>(r.first) / r.second : 0.0;
+    };
+    return part(0) + part(1) / 60.0 + part(2) / 3600.0;
 }
 
 // Returns "lat, lon" (W/S negative) or empty when either coordinate is absent.
-std::string format_gps(ExifData* d) {
-    const auto lat = gps_component(d, static_cast<ExifTag>(EXIF_TAG_GPS_LATITUDE));
-    const auto lon = gps_component(d, static_cast<ExifTag>(EXIF_TAG_GPS_LONGITUDE));
+std::string format_gps(const Exiv2::ExifData& d) {
+    const auto lat = gps_component(d, "Exif.GPSInfo.GPSLatitude");
+    const auto lon = gps_component(d, "Exif.GPSInfo.GPSLongitude");
     if (!lat && !lon)
         return {};
 
-    auto lat_v         = lat.value_or(0.0);
-    auto lon_v         = lon.value_or(0.0);
-    const auto lat_ref = exif_value(d, static_cast<ExifTag>(EXIF_TAG_GPS_LATITUDE_REF));
-    const auto lon_ref = exif_value(d, static_cast<ExifTag>(EXIF_TAG_GPS_LONGITUDE_REF));
-    if (lat_ref.size() > 0 && (lat_ref[0] == 'S' || lat_ref[0] == 's'))
+    auto lat_v = lat.value_or(0.0);
+    auto lon_v = lon.value_or(0.0);
+    const auto* lat_ref = find_datum(d, "Exif.GPSInfo.GPSLatitudeRef");
+    const auto* lon_ref = find_datum(d, "Exif.GPSInfo.GPSLongitudeRef");
+    const auto lat_ref_text = lat_ref ? lat_ref->toString() : std::string{};
+    const auto lon_ref_text = lon_ref ? lon_ref->toString() : std::string{};
+    if (!lat_ref_text.empty() && (lat_ref_text[0] == 'S' || lat_ref_text[0] == 's'))
         lat_v = -lat_v;
-    if (lon_ref.size() > 0 && (lon_ref[0] == 'W' || lon_ref[0] == 'w'))
+    if (!lon_ref_text.empty() && (lon_ref_text[0] == 'W' || lon_ref_text[0] == 'w'))
         lon_v = -lon_v;
 
     char buf[64];
@@ -136,15 +139,6 @@ std::string join_with_space(const std::string& a, const std::string& b) {
     return a + " " + b;
 }
 
-std::string trim(std::string s) {
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\0' || s.back() == '\n' || s.back() == '\r'))
-        s.pop_back();
-    std::size_t i = 0;
-    while (i < s.size() && s[i] == ' ')
-        ++i;
-    return s.substr(i);
-}
-
 std::string format_file_time(const std::filesystem::path& path) {
     std::error_code ec;
     const auto ft = std::filesystem::last_write_time(path, ec);
@@ -159,13 +153,16 @@ std::string format_file_time(const std::filesystem::path& path) {
     return buf;
 }
 
-// Stars (0-5) from a stored rating, falling back to the percent form.
+// Stars (0-5) from a stored rating. EXIF wins over XMP, and the percent
+// form is the last resort.
 int stars_from(const rating::RatingSnapshot& r) {
-    if (r.rating)
-        return *r.rating <= 5 ? *r.rating : 0;
-    if (!r.rating_percent)
+    if (r.exif_rating)
+        return *r.exif_rating <= 5 ? *r.exif_rating : 0;
+    if (r.xmp_rating)
+        return std::clamp<int>(*r.xmp_rating, 0, 5);
+    if (!r.exif_rating_percent)
         return 0;
-    const int p = *r.rating_percent;
+    const int p = *r.exif_rating_percent;
     return p == 0 ? 0 : p <= 12 ? 1 : p <= 37 ? 2 : p <= 62 ? 3 : p <= 87 ? 4 : 5;
 }
 
@@ -174,54 +171,50 @@ constexpr std::array<const char*, 7> kGROUP_TITLES{
     "CAMERA", "EXPOSURE", "DATE", "LOCATION", "IMAGE", "DESCRIPTION", "OTHER"};
 
 struct TagInfo {
-    ExifTag tag;
+    const char* key;
     Group group;
     const char* label;
 };
 
-constexpr ExifTag tag_of(unsigned v) {
-    return static_cast<ExifTag>(v);
-}
-
 // Known tags in display order within their section.
-const std::array kTAGS{
-    TagInfo{tag_of(0x0131), Group::Camera, "Software"},
-    TagInfo{tag_of(0xA431), Group::Camera, "Serial"},
-    TagInfo{tag_of(0xA435), Group::Camera, "Lens serial"},
-    TagInfo{EXIF_TAG_EXPOSURE_TIME, Group::Exposure, "Exposure"},
-    TagInfo{EXIF_TAG_FNUMBER, Group::Exposure, "Aperture"},
-    TagInfo{EXIF_TAG_ISO_SPEED_RATINGS, Group::Exposure, "ISO"},
-    TagInfo{EXIF_TAG_FOCAL_LENGTH, Group::Exposure, "Focal length"},
-    TagInfo{EXIF_TAG_FOCAL_LENGTH_IN_35MM_FILM, Group::Exposure, "Focal (35mm)"},
-    TagInfo{EXIF_TAG_EXPOSURE_BIAS_VALUE, Group::Exposure, "Exp. bias"},
-    TagInfo{EXIF_TAG_EXPOSURE_PROGRAM, Group::Exposure, "Program"},
-    TagInfo{EXIF_TAG_EXPOSURE_MODE, Group::Exposure, "Exp. mode"},
-    TagInfo{EXIF_TAG_METERING_MODE, Group::Exposure, "Metering"},
-    TagInfo{EXIF_TAG_FLASH, Group::Exposure, "Flash"},
-    TagInfo{EXIF_TAG_WHITE_BALANCE, Group::Exposure, "White balance"},
-    TagInfo{EXIF_TAG_LIGHT_SOURCE, Group::Exposure, "Light source"},
-    TagInfo{EXIF_TAG_SCENE_CAPTURE_TYPE, Group::Exposure, "Scene"},
-    TagInfo{EXIF_TAG_SUBJECT_DISTANCE, Group::Exposure, "Subject dist."},
-    TagInfo{EXIF_TAG_DIGITAL_ZOOM_RATIO, Group::Exposure, "Digital zoom"},
-    TagInfo{EXIF_TAG_MAX_APERTURE_VALUE, Group::Exposure, "Max aperture"},
-    TagInfo{EXIF_TAG_BRIGHTNESS_VALUE, Group::Exposure, "Brightness"},
-    TagInfo{EXIF_TAG_CONTRAST, Group::Exposure, "Contrast"},
-    TagInfo{EXIF_TAG_SATURATION, Group::Exposure, "Saturation"},
-    TagInfo{EXIF_TAG_SHARPNESS, Group::Exposure, "Sharpness"},
-    TagInfo{EXIF_TAG_SENSING_METHOD, Group::Exposure, "Sensing"},
-    TagInfo{EXIF_TAG_DATE_TIME_ORIGINAL, Group::Date, "Taken"},
-    TagInfo{EXIF_TAG_DATE_TIME_DIGITIZED, Group::Date, "Digitized"},
-    TagInfo{EXIF_TAG_DATE_TIME, Group::Date, "Edited"},
-    TagInfo{EXIF_TAG_ORIENTATION, Group::Image, "Orientation"},
-    TagInfo{EXIF_TAG_COLOR_SPACE, Group::Image, "Color space"},
-    TagInfo{EXIF_TAG_X_RESOLUTION, Group::Image, "X resolution"},
-    TagInfo{EXIF_TAG_Y_RESOLUTION, Group::Image, "Y resolution"},
-    TagInfo{EXIF_TAG_RESOLUTION_UNIT, Group::Image, "Res. unit"},
-    TagInfo{EXIF_TAG_BITS_PER_SAMPLE, Group::Image, "Bits/sample"},
-    TagInfo{EXIF_TAG_IMAGE_DESCRIPTION, Group::Description, "Description"},
-    TagInfo{EXIF_TAG_ARTIST, Group::Description, "Artist"},
-    TagInfo{EXIF_TAG_COPYRIGHT, Group::Description, "Copyright"},
-    TagInfo{EXIF_TAG_USER_COMMENT, Group::Description, "Comment"},
+constexpr std::array kTAGS{
+    TagInfo{"Exif.Image.Software", Group::Camera, "Software"},
+    TagInfo{"Exif.Photo.BodySerialNumber", Group::Camera, "Serial"},
+    TagInfo{"Exif.Photo.LensSerialNumber", Group::Camera, "Lens serial"},
+    TagInfo{"Exif.Photo.ExposureTime", Group::Exposure, "Exposure"},
+    TagInfo{"Exif.Photo.FNumber", Group::Exposure, "Aperture"},
+    TagInfo{"Exif.Photo.ISOSpeedRatings", Group::Exposure, "ISO"},
+    TagInfo{"Exif.Photo.FocalLength", Group::Exposure, "Focal length"},
+    TagInfo{"Exif.Photo.FocalLengthIn35mmFilm", Group::Exposure, "Focal (35mm)"},
+    TagInfo{"Exif.Photo.ExposureBiasValue", Group::Exposure, "Exp. bias"},
+    TagInfo{"Exif.Photo.ExposureProgram", Group::Exposure, "Program"},
+    TagInfo{"Exif.Photo.ExposureMode", Group::Exposure, "Exp. mode"},
+    TagInfo{"Exif.Photo.MeteringMode", Group::Exposure, "Metering"},
+    TagInfo{"Exif.Photo.Flash", Group::Exposure, "Flash"},
+    TagInfo{"Exif.Photo.WhiteBalance", Group::Exposure, "White balance"},
+    TagInfo{"Exif.Photo.LightSource", Group::Exposure, "Light source"},
+    TagInfo{"Exif.Photo.SceneCaptureType", Group::Exposure, "Scene"},
+    TagInfo{"Exif.Photo.SubjectDistance", Group::Exposure, "Subject dist."},
+    TagInfo{"Exif.Photo.DigitalZoomRatio", Group::Exposure, "Digital zoom"},
+    TagInfo{"Exif.Photo.MaxApertureValue", Group::Exposure, "Max aperture"},
+    TagInfo{"Exif.Photo.BrightnessValue", Group::Exposure, "Brightness"},
+    TagInfo{"Exif.Photo.Contrast", Group::Exposure, "Contrast"},
+    TagInfo{"Exif.Photo.Saturation", Group::Exposure, "Saturation"},
+    TagInfo{"Exif.Photo.Sharpness", Group::Exposure, "Sharpness"},
+    TagInfo{"Exif.Photo.SensingMethod", Group::Exposure, "Sensing"},
+    TagInfo{"Exif.Photo.DateTimeOriginal", Group::Date, "Taken"},
+    TagInfo{"Exif.Photo.DateTimeDigitized", Group::Date, "Digitized"},
+    TagInfo{"Exif.Image.DateTime", Group::Date, "Edited"},
+    TagInfo{"Exif.Image.Orientation", Group::Image, "Orientation"},
+    TagInfo{"Exif.Photo.ColorSpace", Group::Image, "Color space"},
+    TagInfo{"Exif.Image.XResolution", Group::Image, "X resolution"},
+    TagInfo{"Exif.Image.YResolution", Group::Image, "Y resolution"},
+    TagInfo{"Exif.Image.ResolutionUnit", Group::Image, "Res. unit"},
+    TagInfo{"Exif.Image.BitsPerSample", Group::Image, "Bits/sample"},
+    TagInfo{"Exif.Image.ImageDescription", Group::Description, "Description"},
+    TagInfo{"Exif.Image.Artist", Group::Description, "Artist"},
+    TagInfo{"Exif.Image.Copyright", Group::Description, "Copyright"},
+    TagInfo{"Exif.Photo.UserComment", Group::Description, "Comment"},
 };
 
 // Tags that are bookkeeping, binary, or already shown elsewhere.
@@ -237,93 +230,55 @@ struct ExifRow {
     std::string value;
 };
 
-ExifEntry* find_entry(ExifData* d, ExifTag tag) {
-    for (const auto ifd : {EXIF_IFD_0, EXIF_IFD_EXIF})
-        if (ExifEntry* e = exif_content_get_entry(d->ifd[ifd], tag))
-            return e;
-    return nullptr;
-}
-
-std::string entry_text(ExifEntry* e) {
-    if (!e)
-        return {};
-    char buf[1024] = {};
-    exif_entry_get_value(e, buf, sizeof(buf));
-    return trim(buf);
-}
-
-std::string tag_text(ExifData* d, ExifTag tag) {
-    return entry_text(find_entry(d, tag));
-}
-
 std::vector<ExifRow> read_exif_rows(const std::filesystem::path& path) {
     std::vector<ExifRow> rows;
     if (path.empty())
         return rows;
 
-    // exif_data_new_from_file() opens the path itself via libexif's own
-    // narrow-path fopen, which is decoded with the ANSI code page on
-    // Windows and can't open a path with a character outside it. Read the
-    // file ourselves instead -- fopen_path() uses the path's native
-    // representation, sidestepping that -- and hand libexif the bytes.
-    std::FILE* f = fopen_path(path, "rb");
-    if (!f)
-        return rows;
-    std::fseek(f, 0, SEEK_END);
-    const auto size = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
-    if (size <= 0) {
-        std::fclose(f);
-        return rows;
-    }
-    std::vector<unsigned char> buf(static_cast<std::size_t>(size));
-    const auto read = std::fread(buf.data(), 1, buf.size(), f);
-    std::fclose(f);
-    if (read != buf.size())
-        return rows;
+    try {
+        const auto image = open_image(path);
+        image->readMetadata();
+        const auto& d = image->exifData();
+        if (d.empty())
+            return rows;
 
-    ExifData* d = exif_data_new_from_data(buf.data(), static_cast<unsigned int>(buf.size()));
-    if (!d)
-        return rows;
+        std::size_t order = 0;
+        auto add          = [&](Group g, std::string label, std::string value) {
+            if (!value.empty())
+                rows.push_back({g, order++, std::move(label), std::move(value)});
+        };
 
-    std::size_t order = 0;
-    auto add          = [&](Group g, std::string label, std::string value) {
-        if (!value.empty())
-            rows.push_back({g, order++, std::move(label), std::move(value)});
-    };
+        add(Group::Camera, "Camera",
+            join_with_space(exif_value(d, "Exif.Image.Make"), exif_value(d, "Exif.Image.Model")));
+        add(Group::Camera, "Lens",
+            join_with_space(exif_value(d, "Exif.Photo.LensMake"), exif_value(d, "Exif.Photo.LensModel")));
 
-    add(Group::Camera, "Camera", join_with_space(tag_text(d, EXIF_TAG_MAKE), tag_text(d, EXIF_TAG_MODEL)));
-    add(Group::Camera, "Lens", join_with_space(tag_text(d, tag_of(0xA433)), tag_text(d, tag_of(0xA434))));
-
-    std::set<int> shown;
-    for (const auto& info : kTAGS) {
-        shown.insert(static_cast<int>(info.tag));
-        add(info.group, info.label, tag_text(d, info.tag));
-    }
-
-    add(Group::Location, "Position", format_gps(d));
-    add(Group::Location, "Altitude", exif_value(d, static_cast<ExifTag>(EXIF_TAG_GPS_ALTITUDE)));
-
-    // Everything else that reads as plain text.
-    for (const auto ifd : {EXIF_IFD_0, EXIF_IFD_EXIF}) {
-        const ExifContent* c = d->ifd[ifd];
-        for (unsigned i = 0; i < c->count; ++i) {
-            ExifEntry* e    = c->entries[i];
-            const int tag   = static_cast<int>(e->tag);
-            if (shown.count(tag) || std::ranges::find(kSKIPPED_TAGS, tag) != kSKIPPED_TAGS.end())
-                continue;
-            auto value = entry_text(e);
-            if (value.empty() || value[0] == '[' || value.size() > 120)
-                continue;
-            const char* title = exif_tag_get_title_in_ifd(e->tag, ifd);
-            char hex[16];
-            std::snprintf(hex, sizeof(hex), "0x%04X", static_cast<unsigned>(tag));
-            add(Group::Other, title ? title : hex, std::move(value));
-            shown.insert(tag);
+        std::set<std::string> shown;
+        for (const auto& info : kTAGS) {
+            shown.insert(info.key);
+            add(info.group, info.label, exif_value(d, info.key));
         }
-    }
 
-    exif_data_free(d);
+        add(Group::Location, "Position", format_gps(d));
+        add(Group::Location, "Altitude", exif_value(d, "Exif.GPSInfo.GPSAltitude"));
+
+        // Everything else that reads as plain text.
+        for (const char* group : {"Image", "Photo"}) {
+            for (const auto& e : d) {
+                if (e.groupName() != group || shown.contains(e.key())
+                    || std::ranges::find(kSKIPPED_TAGS, static_cast<int>(e.tag())) != kSKIPPED_TAGS.end())
+                    continue;
+                auto value = trim(e.print(&d));
+                if (value.empty() || value[0] == '[' || value[0] == '(' || value.size() > 120)
+                    continue;
+                const auto name  = e.tagName();
+                const auto label = e.tagLabel();
+                add(Group::Other, name.starts_with("0x") || label.empty() ? name : label, std::move(value));
+                shown.insert(e.key());
+            }
+        }
+    } catch (const std::exception&) {
+    }
     return rows;
 }
 
@@ -333,10 +288,10 @@ FileMetadata collect_metadata(const ImageSource& src, const std::string& filenam
     FileMetadata meta;
     auto text = [&](std::string label, std::string value) {
         if (!value.empty())
-            meta.rows.push_back({MetadataRow::Kind::Text, std::move(label), std::move(value), 0});
+            meta.rows.push_back({MetadataRow::Kind::Text, std::move(label), std::move(value), 0, false});
     };
     auto header = [&](std::string title) {
-        meta.rows.push_back({MetadataRow::Kind::Header, std::move(title), {}, 0});
+        meta.rows.push_back({MetadataRow::Kind::Header, std::move(title), {}, 0, false});
     };
 
     std::filesystem::path disk_path;
@@ -348,19 +303,22 @@ FileMetadata collect_metadata(const ImageSource& src, const std::string& filenam
             if constexpr (std::is_same_v<T, FileSource>) {
                 disk_path    = s.path;
                 source_label = "File";
-                // Videos have no EXIF; don't let libexif scan a multi-GB file.
+                // Videos have no EXIF; don't open a multi-GB file for nothing.
                 if (!butil::contains(kVIDEO_EXTENSIONS, butil::lower(s.path.extension().string())))
                     exif_path = s.path;
-            } else {
+            } else if constexpr (std::is_same_v<T, ArchiveSource>) {
                 // EXIF for archive entries is skipped: reading it would require
                 // re-extracting the entry on the UI thread.
                 disk_path    = s.archive_path;
                 source_label = "Archive";
+            } else {
+                (void)s;
+                source_label = "Clipboard";
             }
         },
         src);
 
-    meta.size = format_bytes(file_size_of(disk_path));
+    meta.size = disk_path.empty() ? std::string() : format_bytes(file_size_of(disk_path));
 
     header("METADATA");
     text("Name", filename);
@@ -376,12 +334,15 @@ FileMetadata collect_metadata(const ImageSource& src, const std::string& filenam
     }
     text("Aspect", format_aspect_ratio(width, height));
     text("Size", meta.size);
-    text("Format", format_label(disk_path));
+    if (!disk_path.empty())
+        text("Format", format_label(disk_path));
     text("Source", source_label);
-    text("Modified", format_file_time(disk_path));
-    if (!exif_path.empty() && rating::supported(exif_path)) {
-        if (const auto r = rating::read(exif_path); r && (r->rating || r->rating_percent))
-            meta.rows.push_back({MetadataRow::Kind::Stars, "Rating", {}, stars_from(*r)});
+    meta.rows.back().translate_value = true;
+    if (!disk_path.empty())
+        text("Modified", format_file_time(disk_path));
+    if (!exif_path.empty()) {
+        if (const auto r = rating::read(exif_path); r && (r->exif_rating || r->exif_rating_percent || r->xmp_rating))
+            meta.rows.push_back({MetadataRow::Kind::Stars, "Rating", {}, stars_from(*r), false});
     }
 
     if (exif_path.empty())

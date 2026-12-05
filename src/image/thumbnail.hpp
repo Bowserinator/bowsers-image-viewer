@@ -4,7 +4,7 @@
 #include <cstdint>
 
 #include "config.hpp"
-#include "processing/channel_ops.hpp"
+#include "util/color.hpp"
 
 namespace biv::channel {
 

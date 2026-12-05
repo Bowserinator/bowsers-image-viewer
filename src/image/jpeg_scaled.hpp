@@ -5,7 +5,7 @@
 #include <optional>
 #include <span>
 
-#include "processing/channel_ops.hpp"
+#include "util/color.hpp"
 
 namespace biv {
 

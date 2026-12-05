@@ -47,6 +47,9 @@ inline constexpr std::string_view kSTORE_KEY_VIDEO_TIME_REMAINING = "video_time_
 inline constexpr std::string_view kSTORE_KEY_THUMBSTRIP_HEIGHT    = "thumbstrip_height";
 inline constexpr std::string_view kSTORE_KEY_REMEMBER_ZOOM         = "remember_zoom";
 inline constexpr std::string_view kSTORE_KEY_ONLY_IMAGES          = "only_images";
+inline constexpr std::string_view kSTORE_KEY_SHOW_HOVER_INFO       = "show_hover_info";
+inline constexpr std::string_view kSTORE_KEY_FILTER_PARAMS         = "filter_params";
+inline constexpr std::string_view kSTORE_KEY_FILTER_PANEL_POS      = "filter_panel_pos";
 
 class Store {
 public:

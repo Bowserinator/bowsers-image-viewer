@@ -44,7 +44,7 @@ std::string format_clock(double seconds, bool with_hours) {
 }  // namespace
 
 struct VideoController::Impl {
-    Impl(slint::ComponentHandle<AppWindow> w, FrameSink sink) : window(std::move(w)), animation_sink(std::move(sink)) {}
+    Impl(slint::ComponentHandle<AppWindow> w, FrameSink sink) : window(std::move(w)), frame_sink(std::move(sink)) {}
 
     ~Impl() { stop(); }
 
@@ -145,7 +145,7 @@ struct VideoController::Impl {
         }
 
         if (auto frame = player->poll_frame()) {
-            render(frame->image);
+            show(frame->image);
             if (last)
                 player->recycle(std::move(*last));
             last = std::move(*frame);
@@ -158,27 +158,9 @@ struct VideoController::Impl {
         publish_state();
     }
 
-    void render(const colors::RgbaBuffer& raw) {
-        if (mode == channel::Mode::RGB && !heatmap) {
-            show(raw);
-            return;
-        }
-        colors::RgbaBuffer processed = mode == channel::Mode::RGB ? raw : channel::apply(raw, mode);
-        if (heatmap)
-            processed = channel::apply_heatmap(processed);
-        show(std::move(processed));
-    }
-
     void show(const colors::RgbaBuffer& pixels) {
-        if (animation && animation_sink)
-            animation_sink(std::make_shared<const colors::RgbaBuffer>(pixels));
-        else
-            window->set_current_image(to_slint_image(pixels));
-    }
-
-    void show(colors::RgbaBuffer&& pixels) {
-        if (animation && animation_sink)
-            animation_sink(std::make_shared<const colors::RgbaBuffer>(std::move(pixels)));
+        if (frame_sink)
+            frame_sink(std::make_shared<const colors::RgbaBuffer>(pixels));
         else
             window->set_current_image(to_slint_image(pixels));
     }
@@ -236,25 +218,14 @@ struct VideoController::Impl {
         }
     }
 
-    bool set_view(channel::Mode m, bool h) {
-        mode    = m;
-        heatmap = h;
-        if (!player || !last)
-            return false;
-        render(last->image);  // re-render the frame on screen (works while paused)
-        return true;
-    }
-
     slint::ComponentHandle<AppWindow> window;
-    FrameSink animation_sink;
+    FrameSink frame_sink;
     slint::Timer timer;
     std::unique_ptr<video::VideoPlayer> player;
     std::optional<video::Frame> last;  // frame currently on screen (raw RGBA)
 
     bool animation     = false;
     float volume       = kDEFAULT_VIDEO_VOLUME;
-    channel::Mode mode = channel::Mode::RGB;
-    bool heatmap       = false;
 
     bool info_published = false;
     bool has_audio_ui   = false;
@@ -269,8 +240,8 @@ struct VideoController::Impl {
     Clock::time_point last_seek{};
 };
 
-VideoController::VideoController(slint::ComponentHandle<AppWindow> window, FrameSink animation_sink)
-    : m_impl(std::make_unique<Impl>(std::move(window), std::move(animation_sink))) {
+VideoController::VideoController(slint::ComponentHandle<AppWindow> window, FrameSink frame_sink)
+    : m_impl(std::make_unique<Impl>(std::move(window), std::move(frame_sink))) {
     m_impl->window->set_video_volume(m_impl->volume);
 }
 
@@ -329,10 +300,6 @@ void VideoController::set_time_display_remaining(bool remaining) {
     m_impl->set_time_display_remaining(remaining);
 }
 
-bool VideoController::set_view(channel::Mode mode, bool heatmap) {
-    return m_impl->set_view(mode, heatmap);
-}
-
 }  // namespace biv
 
 #else  // !BIV_ENABLE_VIDEO -------------------------------------------------
@@ -376,10 +343,6 @@ bool VideoController::time_display_remaining() const {
 }
 
 void VideoController::set_time_display_remaining(bool) {}
-
-bool VideoController::set_view(channel::Mode, bool) {
-    return false;
-}
 
 }  // namespace biv
 

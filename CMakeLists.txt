@@ -106,7 +106,8 @@ if(BIV_ENABLE_JXL)
     pkg_check_modules(JXL REQUIRED libjxl)
 endif()
 
-pkg_check_modules(LIBEXIF REQUIRED libexif)
+# Built with XMP support (EXIV2_ENABLE_XMP) so ratings can be stored as XMP.
+find_package(exiv2 REQUIRED CONFIG NAMES exiv2)
 
 # libjpeg-turbo decodes JPEGs at 1/2, 1/4 or 1/8 size directly, which is what
 # makes thumbnails of large photos fast. Optional: without it thumbnails fall
@@ -184,6 +185,8 @@ add_executable(bowsers_image_viewer
     src/ui/folder_model.cpp
     src/ui/image_loader.cpp
     src/ui/gl_api.cpp
+    src/ui/gl_program.cpp
+    src/ui/gpu_filters.cpp
     src/ui/gpu_image.cpp
     src/ui/video_controller.cpp   # compiles to a no-op stub when BIV_ENABLE_VIDEO=OFF
     src/platform/windows_file_association.cpp
@@ -207,6 +210,8 @@ if (MINGW)
 endif()
 
 set_property(TARGET bowsers_image_viewer PROPERTY SLINT_EMBED_RESOURCES embed-files)
+set_property(TARGET bowsers_image_viewer PROPERTY SLINT_BUNDLE_TRANSLATIONS "${CMAKE_CURRENT_SOURCE_DIR}/translations")
+set_property(TARGET bowsers_image_viewer PROPERTY SLINT_NO_DEFAULT_TRANSLATION_CONTEXT ON)
 
 slint_target_sources(bowsers_image_viewer ui/app.slint)
 
@@ -250,8 +255,7 @@ if(WIN32)
         endif()
     endif()
 endif()
-target_include_directories(bowsers_image_viewer PRIVATE ${LIBEXIF_INCLUDE_DIRS})
-target_link_libraries(bowsers_image_viewer PRIVATE ${LIBEXIF_LIBRARIES})
+target_link_libraries(bowsers_image_viewer PRIVATE Exiv2::exiv2lib)
 
 if(BIV_ENABLE_ARCHIVES)
     target_compile_definitions(bowsers_image_viewer PRIVATE BIV_ENABLE_ARCHIVES=1)

@@ -15,6 +15,8 @@ struct MetadataRow {
     std::string label;
     std::string value;
     int stars = 0;
+    // The value is itself a fixed label that should be translated.
+    bool translate_value = false;
 };
 
 struct FileMetadata {
