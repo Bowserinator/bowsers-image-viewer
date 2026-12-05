@@ -2,7 +2,7 @@
 // Left-hand panel with a tab bar: [View] [Metadata] [Folder].
 import { Palette, Metrics, SidebarTab } from "../theme.slint";
 import { ChannelMode, ImageOpsPage } from "pages/image_ops_page.slint";
-import { MetadataPage, MetaItem } from "pages/metadata_page.slint";
+import { MetadataPage, MetaSection } from "pages/metadata_page.slint";
 import { FolderPage, FolderRow } from "pages/folder_page.slint";
 
 component TabButton inherits Rectangle {
@@ -35,8 +35,7 @@ component TabButton inherits Rectangle {
 
 export component Sidebar inherits Rectangle {
     cache-rendering-hint: true;
-    in property <[MetaItem]> metadata-rows: [];
-    in property <int> metadata-label-chars: 0;
+    in property <[MetaSection]> metadata-sections: [];
     in property <string> encoding: "";
     in-out property <SidebarTab> active-tab: SidebarTab.metadata;
     in-out property <ChannelMode> channel-mode: ChannelMode.rgb;
@@ -62,7 +61,7 @@ export component Sidebar inherits Rectangle {
     }
 
     VerticalLayout {
-        spacing: Metrics.spacing-sm;
+        spacing: 0px;
 
         HorizontalLayout {
             TabButton {
@@ -102,8 +101,7 @@ export component Sidebar inherits Rectangle {
         }
         if root.active-tab == SidebarTab.metadata : MetadataPage {
             vertical-stretch: 1;
-            rows: root.metadata-rows;
-            widest-label-chars: root.metadata-label-chars;
+            sections: root.metadata-sections;
             encoding: root.encoding;
         }
         if root.active-tab == SidebarTab.folder : FolderPage {

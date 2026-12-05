@@ -149,10 +149,11 @@ Options take a separate value, not `=`: use `--channel luma`, not
 - `--version` — print version and exit
 - `--help` / `-h` — show usage
 
-## Limitations
+## Known Issues
 
 - **No drag & drop onto the window.** Slint's default windowing backend (winit)
   never forwards OS drag-and-drop events — only Slint's Qt backend implements
   `DropArea` — so dropping a file on the window does nothing. Use Open
   (`Ctrl+O`), pass paths on the command line, or (on Windows) drop files onto
   the `.exe`/shortcut, which passes them as ordinary command-line arguments.
+- **ZH font fallback may not work properly on windows.**: Known slint issue where ZH falls back onto a font that doesn't have the complete chinese character set.

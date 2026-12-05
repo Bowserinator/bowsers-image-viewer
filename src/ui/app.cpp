@@ -30,6 +30,7 @@
 #include "processing/vectorscope.hpp"
 #include "ui/slint_image.hpp"
 #include "util/cross_platform_dialog.hpp"
+#include "util/file.hpp"
 #include "util/screen.hpp"
 #include "util/store.hpp"
 #include "util/store_sqlite.hpp"
@@ -133,7 +134,7 @@ constexpr std::int32_t kThumbPriorityVisible  = 10;
 // Label for the file open_path() failed on: just its filename, falling back
 // to the whole path when it has no filename component (e.g. "/").
 std::string open_target_name(const std::filesystem::path& path) {
-    return path.filename().empty() ? path.string() : path.filename().string();
+    return path_to_utf8(path.filename().empty() ? path : path.filename());
 }
 
 // Persisted-int <-> Slint enum. sqlite only stores plain text, so these two
@@ -269,6 +270,7 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     m_thumbstrip_height_max = metrics.get_thumbstrip_height_max();
 
     m_video = std::make_unique<VideoController>(m_window, [this](std::shared_ptr<const colors::RgbaBuffer> frame) {
+        note_shown_pixels(frame);
         if (m_gpu->usable())
             m_gpu->set_source(std::move(frame));
         else
@@ -281,8 +283,19 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     gpu_hooks.show_tiled   = [this](slint::Image image) { m_window->set_tiled_image(std::move(image)); };
     gpu_hooks.availability = [this](bool available) { m_window->set_gpu_view_available(available); };
     gpu_hooks.rejected     = [this](std::shared_ptr<const colors::RgbaBuffer> pixels) {
-        if (pixels)
-            m_window->set_current_image(to_slint_image(*pixels));
+        if (!pixels)
+            return;
+        m_window->set_current_image(to_slint_image(*pixels));
+        note_shown_pixels(std::move(pixels));
+    };
+    gpu_hooks.show_histogram   = [this](const channel::HistogramCounts& counts) {
+        apply_histogram_overlay(channel::histogram_overlay(counts));
+    };
+    gpu_hooks.show_vectorscope = [this](slint::Image image) { m_window->set_vectorscope_plot(std::move(image)); };
+    gpu_hooks.scope_unavailable = [this] {
+        m_scopes_on_cpu = true;
+        update_histogram_overlay();
+        update_vectorscope_overlay();
     };
     m_gpu = std::make_unique<GpuImageView>(m_window->window(), std::move(gpu_hooks));
     m_store = std::make_unique<SQLiteStore>(default_store_path());
@@ -293,7 +306,7 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
         const auto& strings = m_window->global<Strings>();
         pfd::notify(to_std(strings.get_settings_reset_title()),
             to_std(strings.invoke_settings_reset_message(
-                slint::SharedString(m_store->recovery_backup_path().string()))),
+                slint::SharedString(path_to_utf8(m_store->recovery_backup_path())))),
             pfd::icon::warning);
     }
     apply_persisted_state();
@@ -301,10 +314,14 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     m_window->on_request_open([this] {
         auto result = pick_media_files();
         remember_open_directory(result);
-        if (result.size() > 1)
-            open_files(std::vector<std::filesystem::path>(result.begin(), result.end()));
-        else if (!result.empty())
-            open_path(std::filesystem::path(result[0]));
+        if (result.size() > 1) {
+            std::vector<std::filesystem::path> paths;
+            paths.reserve(result.size());
+            for (const auto& r : result)
+                paths.push_back(path_from_utf8(r));
+            open_files(paths);
+        } else if (!result.empty())
+            open_path(path_from_utf8(result[0]));
     });
     m_window->on_request_new_tab([this] {
         // Whatever's already on screen always has a tab by this point (see
@@ -313,7 +330,7 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
         const auto result = pick_media_files();
         remember_open_directory(result);
         for (const auto& r : result)
-            add_tab(std::filesystem::path(r));
+            add_tab(path_from_utf8(r));
     });
     m_window->on_request_show_hover_info_changed([this](bool) { persist_state(); });
     m_window->on_request_hover_info([this](bool inside, int x, int y) { update_hover_info(inside, x, y); });
@@ -457,8 +474,8 @@ void AppController::apply_persisted_state() {
 
     if (auto v = m_store->get(kSTORE_KEY_LAST_OPEN_DIRECTORY)) {
         std::error_code ec;
-        if (std::filesystem::is_directory(std::filesystem::path(*v), ec) && !ec)
-            m_last_open_directory = *v;
+        if (std::filesystem::is_directory(path_from_utf8(*v), ec) && !ec)
+            m_last_open_directory = path_from_utf8(*v);
     }
     if (auto v = m_store->get(kSTORE_KEY_SIDEBAR_VISIBLE)) {
         if (auto b = butil::str_to<bool>(*v))
@@ -554,7 +571,7 @@ void AppController::apply_persisted_state() {
 void AppController::remember_open_directory(const std::vector<std::string>& paths) {
     if (paths.empty())
         return;
-    m_last_open_directory = std::filesystem::path(paths.front()).parent_path();
+    m_last_open_directory = path_from_utf8(paths.front()).parent_path();
     if (m_last_open_directory.empty())
         m_last_open_directory = std::filesystem::current_path();
     persist_state();
@@ -590,7 +607,7 @@ void AppController::persist_state() {
     std::vector<std::string> favs(m_favorites.begin(), m_favorites.end());
     std::sort(favs.begin(), favs.end());
     m_store->set(kSTORE_KEY_FAVORITES, encode_list(favs));
-    m_store->set(kSTORE_KEY_LAST_OPEN_DIRECTORY, m_last_open_directory.string());
+    m_store->set(kSTORE_KEY_LAST_OPEN_DIRECTORY, path_to_utf8(m_last_open_directory));
 
     // Use the last size observed while the window was alive. After run()
     // returns, Window::size() is often the initial default (or 0), which
@@ -657,8 +674,7 @@ void AppController::clear_viewport_image() {
     m_doc.reset();
     m_has_transparency = false;
     drop_display_pixels();
-    update_histogram_overlay();
-    update_vectorscope_overlay();
+    update_scopes();
     m_window->set_current_image(slint::Image());
     m_window->set_has_transparency(false);
     m_window->set_checkerboard_image(slint::Image());
@@ -690,7 +706,7 @@ std::vector<std::string> AppController::pick_media_files() {
     // "*.png *.jpg ..." straight from the extension list (images + videos).
     const auto globs = butil::join(
         kALL_EXTENSIONS | std::views::transform([](std::string_view e) { return "*" + std::string(e); }), " ");
-    pfd::open_file dialog(to_std(strings.get_open_dialog_title()), m_last_open_directory.string(),
+    pfd::open_file dialog(to_std(strings.get_open_dialog_title()), path_to_utf8(m_last_open_directory),
         {to_std(strings.get_media_files()), globs, to_std(strings.get_all_files()), "*"}, pfd::opt::multiselect);
     return dialog.result();
 }
@@ -1080,24 +1096,36 @@ void AppController::refresh_metadata() {
 }
 
 void AppController::set_metadata_rows(const std::vector<sidebar::MetadataRow>& rows) {
-    std::vector<MetaItem> items;
-    items.reserve(rows.size());
-    std::size_t widest_label = std::string_view("Encoding").size();
+    struct SectionBuf {
+        slint::SharedString title;
+        std::vector<MetaItem> items;
+    };
+    std::vector<SectionBuf> grouped;
     const auto& strings = m_window->global<Strings>();
     const auto tr       = [&](const std::string& key) { return strings.invoke_metadata_text(slint::SharedString(key)); };
     for (const auto& r : rows) {
+        if (r.kind == sidebar::MetadataRow::Kind::Header) {
+            grouped.push_back({tr(r.label), {}});
+            continue;
+        }
+        if (grouped.empty())
+            grouped.push_back({});
         MetaItem item;
         item.kind  = static_cast<int>(r.kind);
         item.label = tr(r.label);
         item.value = r.translate_value ? tr(r.value) : slint::SharedString(r.value);
         item.stars = r.stars;
-        // Headers span the row instead of using the label column.
-        if (r.kind != sidebar::MetadataRow::Kind::Header)
-            widest_label = std::max(widest_label, r.label.size());
-        items.push_back(std::move(item));
+        grouped.back().items.push_back(std::move(item));
     }
-    m_window->set_metadata_label_chars((static_cast<int>(widest_label) / 2) + 1);
-    m_window->set_metadata_rows(std::make_shared<slint::VectorModel<MetaItem>>(std::move(items)));
+    std::vector<MetaSection> sections;
+    sections.reserve(grouped.size());
+    for (auto& g : grouped) {
+        MetaSection s;
+        s.title = std::move(g.title);
+        s.rows  = std::make_shared<slint::VectorModel<MetaItem>>(std::move(g.items));
+        sections.push_back(std::move(s));
+    }
+    m_window->set_metadata_sections(std::make_shared<slint::VectorModel<MetaSection>>(std::move(sections)));
 }
 
 void AppController::toggle_favorite() {
@@ -1230,8 +1258,8 @@ void AppController::rebuild_tab_model() {
     entries.reserve(m_tabs.size());
     for (std::size_t i = 0; i < m_tabs.size(); ++i) {
         TabEntry e;
-        e.name       = slint::SharedString(m_tabs[i].pixels ? m_tabs[i].name : m_tabs[i].path.filename().string());
-        e.path       = slint::SharedString(m_tabs[i].path.string());
+        e.name       = slint::SharedString(m_tabs[i].pixels ? m_tabs[i].name : path_to_utf8(m_tabs[i].path.filename()));
+        e.path       = slint::SharedString(path_to_utf8(m_tabs[i].path));
         e.is_current = (static_cast<int>(i) == m_active_tab);
         entries.push_back(std::move(e));
     }
@@ -1492,8 +1520,7 @@ void AppController::set_channel_mode(ChannelMode mode) {
     m_channel_mode       = to_channel_mode(mode);
     m_histogram_enabled  = mode == ChannelMode::Histogram;
     m_vectorscope_enabled = mode == ChannelMode::Vectorscope;
-    update_histogram_overlay();
-    update_vectorscope_overlay();
+    update_scopes();
     apply_effect();
     if (!m_gpu->usable())
         show_document_pixels();
@@ -1633,9 +1660,9 @@ void AppController::apply_main_document(MainLoadResult&& res) {
 }
 
 void AppController::present_document() {
+    m_scopes_on_cpu = false;
     show_document_pixels();
-    update_histogram_overlay();
-    update_vectorscope_overlay();
+    update_scopes();
 
     if (m_remember_zoom && !m_window->get_fit_mode()) {
         // Keep the zoom level, but centre the new image at it: the old pan
@@ -1662,7 +1689,7 @@ void AppController::present_document() {
     m_window->set_source_label(
         is_archive_entry(m_doc->source())
             ? slint::SharedString(
-                  "archive: " + std::get<ArchiveSource>(m_doc->source()).archive_path.filename().string())
+                  "archive: " + path_to_utf8(std::get<ArchiveSource>(m_doc->source()).archive_path.filename()))
             : slint::SharedString(""));
 
     m_has_transparency = std::holds_alternative<MemorySource>(m_doc->source())
@@ -1900,7 +1927,8 @@ void AppController::update_hover_info(bool inside, int x, int y) {
 void AppController::show_document_pixels() {
     if (!m_doc)
         return;
-    auto pixels = m_doc->pixels_shared();
+    auto pixels    = m_doc->pixels_shared();
+    m_shown_pixels = pixels;
     if (m_gpu->usable())
         m_gpu->set_source(std::move(pixels));
     else
@@ -1948,22 +1976,62 @@ std::optional<std::pair<int, int>> AppController::checker_area() const {
         std::max(1, static_cast<int>(std::lround(static_cast<float>(ih) * zoom_frac)))};
 }
 
+bool AppController::scopes_on_cpu() const {
+    return m_scopes_on_cpu || !m_gpu->usable();
+}
+
+const colors::RgbaBuffer* AppController::scope_pixels() const {
+    if (!m_doc)
+        return nullptr;
+    return m_shown_pixels ? m_shown_pixels.get() : &m_doc->pixels();
+}
+
+void AppController::note_shown_pixels(std::shared_ptr<const colors::RgbaBuffer> pixels) {
+    m_shown_pixels = std::move(pixels);
+    if (scopes_on_cpu()) {
+        update_histogram_overlay();
+        update_vectorscope_overlay();
+    }
+}
+
+void AppController::update_scopes() {
+    if (scopes_on_cpu()) {
+        m_gpu->set_scope(GpuImageView::Scope::None);
+        update_histogram_overlay();
+        update_vectorscope_overlay();
+        return;
+    }
+    auto scope = GpuImageView::Scope::None;
+    if (m_doc && m_histogram_enabled)
+        scope = GpuImageView::Scope::Histogram;
+    else if (m_doc && m_vectorscope_enabled)
+        scope = GpuImageView::Scope::Vectorscope;
+    m_gpu->set_scope(scope);
+    m_window->set_histogram_visible(scope == GpuImageView::Scope::Histogram);
+    m_window->set_vectorscope_visible(scope == GpuImageView::Scope::Vectorscope);
+}
+
 void AppController::update_vectorscope_overlay() {
-    if (!m_vectorscope_enabled || !m_doc) {
+    const auto* pixels = scope_pixels();
+    if (!m_vectorscope_enabled || !pixels) {
         m_window->set_vectorscope_visible(false);
         return;
     }
-    m_window->set_vectorscope_plot(to_slint_image(channel::compute_vectorscope(m_doc->pixels())));
+    m_window->set_vectorscope_plot(to_slint_image(channel::compute_vectorscope(*pixels)));
     m_window->set_vectorscope_visible(true);
 }
 
 void AppController::update_histogram_overlay() {
-    if (!m_histogram_enabled || !m_doc) {
+    const auto* pixels = scope_pixels();
+    if (!m_histogram_enabled || !pixels) {
         m_window->set_histogram_visible(false);
         return;
     }
-    const auto overlay = channel::compute_histogram_overlay(m_doc->pixels());
     m_window->set_histogram_visible(true);
+    apply_histogram_overlay(channel::compute_histogram_overlay(*pixels));
+}
+
+void AppController::apply_histogram_overlay(const channel::HistogramOverlay& overlay) {
     m_window->set_histogram_path_r(slint::SharedString(overlay.path_r));
     m_window->set_histogram_path_g(slint::SharedString(overlay.path_g));
     m_window->set_histogram_path_b(slint::SharedString(overlay.path_b));
@@ -1975,6 +2043,7 @@ void AppController::update_histogram_overlay() {
 }
 
 void AppController::drop_display_pixels() {
+    m_shown_pixels.reset();
     m_gpu->set_source(nullptr);
 }
 

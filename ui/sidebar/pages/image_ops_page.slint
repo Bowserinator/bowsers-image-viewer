@@ -3,7 +3,8 @@
 //
 // Channel/analysis views as radio buttons, plus a heatmap checkbox.
 import { Palette, Metrics } from "../../theme.slint";
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView } from "../../widgets/scroll.slint";
+import { SquareCheck } from "../../widgets/square_check.slint";
 
 export enum ChannelMode {
     rgb,
@@ -30,49 +31,6 @@ export enum ChannelMode {
     lum-sweep,
 }
 
-component ThemeCheckBox inherits Rectangle {
-    in property <string> text;
-    in-out property <bool> checked: false;
-    callback toggled();
-
-    height: 22px;
-    horizontal-stretch: 1;
-
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.checked = !root.checked; root.toggled(); }
-    }
-
-    HorizontalLayout {
-        spacing: Metrics.spacing-sm;
-        alignment: start;
-
-        Rectangle {
-            width: 16px;
-            height: 16px;
-            border-radius: 3px;
-            border-width: 2px;
-            border-color: root.checked ? Palette.accent : Palette.fg-disabled;
-            background: root.checked ? Palette.accent : transparent;
-            y: (parent.height - self.height) / 2;
-
-            if root.checked: Text {
-                text: "\u{2713}";
-                color: Palette.bg-active;
-                font-size: 11px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-        }
-
-        Text {
-            text: root.text;
-            color: Palette.fg-primary;
-            vertical-alignment: center;
-        }
-    }
-}
-
 component RadioOption inherits Rectangle {
     in property <string> label;
     in property <color> tint;
@@ -96,8 +54,8 @@ component RadioOption inherits Rectangle {
         alignment: start;
 
         Rectangle {
-            width: 18px;
-            height: 18px;
+            width: 14px;
+            height: 14px;
             border-radius: self.width / 2;
             border-width: 2px;
             border-color: root.active ? root.tint : Palette.fg-disabled;
@@ -105,10 +63,10 @@ component RadioOption inherits Rectangle {
             y: (parent.height - self.height) / 2;
 
             if root.active: Rectangle {
-                x: 4px;
-                y: 4px;
-                width: 10px;
-                height: 10px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 8px;
+                height: 8px;
                 border-radius: self.width / 2;
                 background: root.tint;
             }
@@ -319,10 +277,11 @@ export component ImageOpsPage inherits Rectangle {
 
             Separator { }
 
-            ThemeCheckBox {
+            SquareCheck {
+                height: 22px;
                 text: @tr("Heatmap");
                 checked: root.heatmap-enabled;
-                toggled => { root.heatmap-enabled = self.checked; root.heatmap-changed(root.heatmap-enabled); }
+                toggled(c) => { root.heatmap-enabled = c; root.heatmap-changed(c); }
             }
         }
     }

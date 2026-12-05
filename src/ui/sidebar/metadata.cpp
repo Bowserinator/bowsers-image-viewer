@@ -322,7 +322,7 @@ FileMetadata collect_metadata(const ImageSource& src, const std::string& filenam
 
     header("METADATA");
     text("Name", filename);
-    text("Path", disk_path.string());
+    text("Path", path_to_utf8(disk_path));
     if (width > 0 && height > 0) {
         text("Dimensions", std::to_string(width) + " x " + std::to_string(height));
         const double mp = static_cast<double>(width) * height / 1e6;

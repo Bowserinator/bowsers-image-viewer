@@ -1,0 +1,105 @@
+// scroll.slint
+// Scrolling containers with square-cornered scrollbars.
+import { Palette } from "../theme.slint";
+
+component ScrollBar inherits Rectangle {
+    in property <bool> horizontal;
+    in property <length> maximum;
+    in property <length> page-size;
+    in-out property <length> value;
+    in property <bool> enabled: true;
+
+    property <length> track: root.horizontal ? root.width : root.height;
+    property <length> thumb-size: root.maximum <= 0px
+        ? 0px
+        : max(min(16px, root.track), root.track * root.page-size / (root.maximum + root.page-size));
+
+    visible: root.maximum > 0px;
+    background: touch.has-hover || touch.pressed ? Palette.bg-panel-alt : transparent;
+
+    thumb := Rectangle {
+        width: root.horizontal ? root.thumb-size : parent.width;
+        height: root.horizontal ? parent.height : root.thumb-size;
+        x: root.horizontal ? (root.track - self.width) * (-root.value / root.maximum) : 0px;
+        y: root.horizontal ? 0px : (root.track - self.height) * (-root.value / root.maximum);
+        background: touch.has-hover || touch.pressed ? Palette.fg-disabled : Palette.border-strong;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        property <length> pressed-value;
+        property <length> pressed-pos;
+
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                self.pressed-value = -root.value;
+                self.pressed-pos = root.horizontal ? self.mouse-x : self.mouse-y;
+            }
+        }
+
+        moved => {
+            if (self.pressed && root.track > root.thumb-size) {
+                root.value = -max(0px, min(root.maximum, self.pressed-value
+                    + ((root.horizontal ? self.mouse-x : self.mouse-y) - self.pressed-pos)
+                    * (root.maximum / (root.track - root.thumb-size))));
+            }
+        }
+    }
+}
+
+export component ScrollView {
+    in property <bool> enabled: true;
+    out property <length> visible-width <=> flickable.width;
+    out property <length> visible-height <=> flickable.height;
+    in-out property <length> viewport-width <=> flickable.content-width;
+    in-out property <length> viewport-height <=> flickable.content-height;
+    in-out property <length> viewport-x <=> flickable.content-x;
+    in-out property <length> viewport-y <=> flickable.content-y;
+
+    callback scrolled <=> flickable.flicked;
+
+    min-height: 50px;
+    min-width: 50px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    preferred-height: 100%;
+    preferred-width: 100%;
+
+    flickable := Flickable {
+        interactive: false;
+        content-y <=> vertical-bar.value;
+        content-x <=> horizontal-bar.value;
+        width: parent.width;
+        height: parent.height;
+
+        @children
+    }
+
+    vertical-bar := ScrollBar {
+        enabled: root.enabled;
+        width: 6px;
+        x: parent.width - self.width;
+        y: 0px;
+        height: horizontal-bar.visible ? parent.height - horizontal-bar.height : parent.height;
+        horizontal: false;
+        maximum: flickable.content-height - flickable.height;
+        page-size: flickable.height;
+    }
+
+    horizontal-bar := ScrollBar {
+        enabled: root.enabled;
+        height: 6px;
+        x: 0px;
+        y: parent.height - self.height;
+        width: vertical-bar.visible ? parent.width - vertical-bar.width : parent.width;
+        horizontal: true;
+        maximum: flickable.content-width - flickable.width;
+        page-size: flickable.width;
+    }
+}
+
+export component ListView inherits ScrollView {
+    @children
+    accessible-role: list;
+    accessible-orientation: Orientation.vertical;
+}

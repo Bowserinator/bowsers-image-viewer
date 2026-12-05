@@ -1,0 +1,43 @@
+// square_check.slint
+// Small square checkbox with a label.
+import { Palette, Metrics } from "../theme.slint";
+import { Icons } from "../icons.slint";
+
+export component SquareCheck inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    callback toggled(bool);
+
+    height: 16px;
+
+    HorizontalLayout {
+        spacing: Metrics.spacing-sm;
+        alignment: start;
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            border-width: 1px;
+            border-color: root.checked ? Palette.accent : Palette.border-strong;
+            background: root.checked ? Palette.accent : transparent;
+            if root.checked: Image {
+                source: Icons.checkmark;
+                width: 12px;
+                height: 12px;
+                x: 1px;
+                y: 1px;
+                colorize: #ffffff;
+            }
+        }
+        Text {
+            text: root.text;
+            color: Palette.fg-primary;
+            font-size: Metrics.font-size-sm;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.checked); }
+    }
+}

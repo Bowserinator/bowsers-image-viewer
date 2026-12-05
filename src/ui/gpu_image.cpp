@@ -10,9 +10,11 @@
 
 #include "butil/log.hpp"
 #include "config.hpp"
+#include "processing/vectorscope.hpp"
 #include "ui/gl_api.hpp"
 #include "ui/gl_program.hpp"
 #include "ui/gpu_filters.hpp"
+#include "ui/gpu_scopes.hpp"
 
 namespace biv {
 
@@ -197,6 +199,14 @@ struct GpuImageView::Impl {
     bool warned_unsupported = false;
     std::uint64_t base_gen  = 0;  // bumped when the texture everything is drawn from changes
     FxKey fx_key;
+
+    GpuScopes scopes;
+    bool scopes_ready = false;
+    Scope scope       = Scope::None;
+    bool scope_stale  = false;  // the scope was just chosen, so it has not been drawn yet
+    std::uint64_t scope_gen = 0;  // the src_gen the shown scope was drawn from
+    std::array<Tex, 2> scope_plot;  // the vectorscope picture, alternated so Slint sees each as new
+    std::size_t scope_plot_next = 0;
     std::function<void(std::shared_ptr<const colors::RgbaBuffer>)> pending_read;
 
     Tex src;
@@ -310,6 +320,13 @@ struct GpuImageView::Impl {
             hooks.availability(false);
         if (source && hooks.rejected)
             hooks.rejected(std::exchange(source, nullptr));
+        scope_failed();
+    }
+
+    // The chosen scope cannot be drawn: the caller takes over.
+    void scope_failed() {
+        if (std::exchange(scope, Scope::None) != Scope::None && hooks.scope_unavailable)
+            hooks.scope_unavailable();
     }
 
     bool compile(const std::string& vs, const std::string& fs, const std::vector<const char*>& uniform_names,
@@ -375,6 +392,7 @@ struct GpuImageView::Impl {
             gl.BufferData(g::kARRAY_BUFFER, sizeof(kQUAD), kQUAD.data(), g::kSTATIC_DRAW);
             gl.GenFramebuffers(1, &fbo);
             half_targets = probe_half_targets();
+            scopes_ready  = scopes.setup({&gl, fbo, vbo});
             filters_ready = filters.setup({&gl, fbo, vbo, half_targets});
             if (filters_ready && filters.attrib() != attrib_resample) {
                 filters.teardown();
@@ -396,7 +414,8 @@ struct GpuImageView::Impl {
     void teardown() {
         if (ready) {
             filters.teardown();
-            for (Tex* t : {&src, &fx, &mid, &filtered, &tiled})
+            scopes.teardown();
+            for (Tex* t : {&src, &fx, &mid, &filtered, &tiled, &scope_plot[0], &scope_plot[1]})
                 destroy(*t);
             for (const auto& [id, frame] : retired) {
                 (void)frame;
@@ -421,6 +440,7 @@ struct GpuImageView::Impl {
         tile_key   = {};
         fx_key     = {};
         filters_ready = false;
+        scopes_ready  = false;
         pub_image  = {};
         pub_tiled  = {};
         source_dirty = source != nullptr;
@@ -598,6 +618,7 @@ struct GpuImageView::Impl {
         pub_tiled = {};
         if (rejected && hooks.rejected)
             hooks.rejected(std::move(rejected));
+        scope_failed();
     }
 
     void upload_source() {
@@ -647,6 +668,37 @@ struct GpuImageView::Impl {
         done(std::move(buf));
     }
 
+    // Redraws the chosen scope when the image it describes has changed.
+    void update_scope() {
+        if (scope == Scope::None || !src.id)
+            return;
+        if (!scopes_ready)
+            return scope_failed();
+        if (!scope_stale && scope_gen == src_gen)
+            return;
+        set_filter(src, g::kNEAREST);
+        bool ok = false;
+        if (scope == Scope::Histogram) {
+            channel::HistogramCounts counts{};
+            ok = scopes.histogram(src.id, src.w, src.h, counts);
+            if (ok && hooks.show_histogram)
+                hooks.show_histogram(counts);
+        } else {
+            Tex& plot = scope_plot[scope_plot_next];
+            ok        = allocate(plot, channel::kVECTORSCOPE_SIZE, channel::kVECTORSCOPE_SIZE, false, nullptr) &&
+                scopes.vectorscope(src.id, src.w, src.h, plot.id);
+            if (ok) {
+                scope_plot_next ^= 1;
+                if (hooks.show_vectorscope)
+                    hooks.show_vectorscope(to_image(plot));
+            }
+        }
+        if (!ok)
+            return scope_failed();
+        scope_gen   = src_gen;
+        scope_stale = false;
+    }
+
     void frame() {
         ++frame_no;
         free_retired();
@@ -654,6 +706,7 @@ struct GpuImageView::Impl {
         const StateGuard guard(*this, attrib_resample);
         if (source_dirty)
             upload_source();
+        update_scope();
         if (!src.id || !hooks.inputs)
             return;
         auto in = hooks.inputs();
@@ -796,6 +849,14 @@ void GpuImageView::set_effect(channel::Mode mode, bool heatmap, const channel::P
     impl.heatmap            = heatmap;
     impl.params             = params;
     impl.warned_unsupported = false;
+    if (impl.window)
+        impl.window->request_redraw();
+}
+
+void GpuImageView::set_scope(Scope scope) {
+    auto& impl       = *m_impl;
+    impl.scope       = scope;
+    impl.scope_stale = true;
     if (impl.window)
         impl.window->request_redraw();
 }

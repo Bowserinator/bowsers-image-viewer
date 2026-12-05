@@ -28,6 +28,9 @@ using GLsizeiptr = std::ptrdiff_t;
 
 inline constexpr GLenum kFALSE                    = 0;
 inline constexpr GLenum kTRUE                     = 1;
+inline constexpr GLenum kPOINTS                   = 0x0000;
+inline constexpr GLenum kZERO                     = 0;
+inline constexpr GLenum kONE                      = 1;
 inline constexpr GLenum kTRIANGLE_STRIP           = 0x0005;
 inline constexpr GLenum kCULL_FACE                = 0x0B44;
 inline constexpr GLenum kDEPTH_TEST               = 0x0B71;
@@ -46,6 +49,12 @@ inline constexpr GLenum kFLOAT                    = 0x1406;
 inline constexpr GLenum kHALF_FLOAT               = 0x140B;
 inline constexpr GLenum kRGBA                     = 0x1908;
 inline constexpr GLenum kRGBA16F                  = 0x881A;
+inline constexpr GLenum kRGBA32F                  = 0x8814;
+inline constexpr GLenum kBLEND_DST_RGB            = 0x80C8;
+inline constexpr GLenum kBLEND_SRC_RGB            = 0x80C9;
+inline constexpr GLenum kBLEND_DST_ALPHA          = 0x80CA;
+inline constexpr GLenum kBLEND_SRC_ALPHA          = 0x80CB;
+inline constexpr GLenum kMAX_VERTEX_TEXTURE_IMAGE_UNITS = 0x8B4C;
 inline constexpr GLenum kNEAREST                  = 0x2600;
 inline constexpr GLenum kLINEAR                   = 0x2601;
 inline constexpr GLenum kTEXTURE_MAG_FILTER       = 0x2800;
@@ -83,6 +92,7 @@ inline constexpr GLenum kNO_ERROR                 = 0;
     X(Enable, void, (GLenum))                                                                                  \
     X(Disable, void, (GLenum))                                                                                 \
     X(ColorMask, void, (GLboolean, GLboolean, GLboolean, GLboolean))                                           \
+    X(BlendFuncSeparate, void, (GLenum, GLenum, GLenum, GLenum))                                               \
     X(Viewport, void, (GLint, GLint, GLsizei, GLsizei))                                                        \
     X(DrawArrays, void, (GLenum, GLint, GLsizei))                                                              \
     X(ActiveTexture, void, (GLenum))                                                                           \

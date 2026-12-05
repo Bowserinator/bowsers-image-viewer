@@ -1,6 +1,7 @@
 #include "util/store_sqlite.hpp"
 
 #include "butil/log.hpp"
+#include "util/file.hpp"
 
 #include <chrono>
 #include <sqlite3.h>
@@ -33,9 +34,9 @@ void SQLiteStore::open_db() {
     if (!parent.empty())
         std::filesystem::create_directories(parent, ec);
 
-    if (sqlite3_open(m_path.string().c_str(), &m_db) != SQLITE_OK) {
+    if (sqlite3_open(path_to_utf8(m_path).c_str(), &m_db) != SQLITE_OK) {
         butil::log.error(
-            "SQLiteStore: failed to open '{}': {}", m_path.string(), m_db ? sqlite3_errmsg(m_db) : "unknown error");
+            "SQLiteStore: failed to open '{}': {}", path_to_utf8(m_path), m_db ? sqlite3_errmsg(m_db) : "unknown error");
         if (m_db) {
             sqlite3_close(m_db);
             m_db = nullptr;
@@ -63,7 +64,7 @@ void SQLiteStore::open_db() {
     // was_recovered()/recovery_backup_path() let the caller tell the user
     // their settings were reset instead of that happening silently.
     if (!database_is_healthy()) {
-        butil::log.error("SQLiteStore: '{}' failed integrity check", m_path.string());
+        butil::log.error("SQLiteStore: '{}' failed integrity check", path_to_utf8(m_path));
         sqlite3_close(m_db);
         m_db = nullptr;
         recover_from_corruption();
@@ -93,14 +94,14 @@ void SQLiteStore::recover_from_corruption() {
         // don't risk clobbering whatever's there. Fall back to the same
         // in-memory-only mode a failed open already uses.
         butil::log.error(
-            "SQLiteStore: could not move aside corrupted '{}': {}", m_path.string(), ec.message());
+            "SQLiteStore: could not move aside corrupted '{}': {}", path_to_utf8(m_path), ec.message());
         return;
     }
     butil::log.error(
-        "SQLiteStore: backed up corrupted '{}' to '{}', starting fresh", m_path.string(), backup_path.string());
+        "SQLiteStore: backed up corrupted '{}' to '{}', starting fresh", path_to_utf8(m_path), path_to_utf8(backup_path));
 
-    if (sqlite3_open(m_path.string().c_str(), &m_db) != SQLITE_OK) {
-        butil::log.error("SQLiteStore: failed to create replacement db '{}': {}", m_path.string(),
+    if (sqlite3_open(path_to_utf8(m_path).c_str(), &m_db) != SQLITE_OK) {
+        butil::log.error("SQLiteStore: failed to create replacement db '{}': {}", path_to_utf8(m_path),
             m_db ? sqlite3_errmsg(m_db) : "unknown error");
         if (m_db) {
             sqlite3_close(m_db);

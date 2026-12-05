@@ -39,7 +39,7 @@ export component Thumbstrip inherits Rectangle {
     property <length> last-stride: Metrics.thumb-entry-width * 1px + Metrics.spacing-sm;
 
     // Visible range in content pixels, read by C++ to (re)queue thumbs.
-    out property <float> viewport-x: -flick.viewport-x / 1px;
+    out property <float> viewport-x: -flick.content-x / 1px;
     out property <float> viewport-w: flick.width / 1px;
 
     // Resize / show / hide don't fire `flicked`, so push the new range explicitly.
@@ -51,10 +51,10 @@ export component Thumbstrip inherits Rectangle {
     changed entry-width => {
         let stride = root.entry-width * 1px + Metrics.spacing-sm;
         let ratio = stride / root.last-stride;
-        let max-off = max(0px, flick.viewport-width - flick.width);
-        flick.viewport-x = -min(max-off, max(0px, -flick.viewport-x * ratio));
+        let max-off = max(0px, flick.content-width - flick.width);
+        flick.content-x = -min(max-off, max(0px, -flick.content-x * ratio));
         root.last-stride = stride;
-        root.scrolled(-flick.viewport-x / 1px, flick.width / 1px);
+        root.scrolled(-flick.content-x / 1px, flick.width / 1px);
     }
 
     // Collapse to zero height when hidden. min/preferred/max are all set so the
@@ -81,18 +81,18 @@ export component Thumbstrip inherits Rectangle {
         scroll-event(e) => {
             if root.entries.length == 0 { return reject; }
             // viewport-x is <= 0 (0 = start, -max-off = end).
-            let max-off = max(0px, flick.viewport-width - flick.width);
-            flick.viewport-x = max(-max-off, min(0px, flick.viewport-x + e.delta-x + 2 * e.delta-y));
-            root.scrolled(-flick.viewport-x / 1px, flick.width / 1px);
+            let max-off = max(0px, flick.content-width - flick.width);
+            flick.content-x = max(-max-off, min(0px, flick.content-x + e.delta-x + 2 * e.delta-y));
+            root.scrolled(-flick.content-x / 1px, flick.width / 1px);
             return accept;
         }
 
         flick := Flickable {
             y: Metrics.border-width;
-            viewport-height: self.height;
+            content-height: self.height;
 
             flicked => {
-                root.scrolled(-flick.viewport-x / 1px, flick.width / 1px);
+                root.scrolled(-flick.content-x / 1px, flick.width / 1px);
             }
 
             HorizontalLayout {
@@ -140,10 +140,10 @@ export component Thumbstrip inherits Rectangle {
     // Auto-center on current index when called from C++ after navigation
     callback center-on-index(int);
     center-on-index(idx) => {
-        let max-off = max(0px, flick.viewport-width - flick.width);
+        let max-off = max(0px, flick.content-width - flick.width);
         let target = Metrics.spacing-sm + idx * (root.entry-width * 1px + Metrics.spacing-sm) + root.entry-width * 1px / 2 - flick.width / 2;
-        flick.viewport-x = -max(0px, min(max-off, target));
-        root.scrolled(-flick.viewport-x / 1px, flick.width / 1px);
+        flick.content-x = -max(0px, min(max-off, target));
+        root.scrolled(-flick.content-x / 1px, flick.width / 1px);
     }
 
     // Resize handle along the top edge, drawn over the strip: drag up to make

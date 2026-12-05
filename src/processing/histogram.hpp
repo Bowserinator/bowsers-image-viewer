@@ -19,6 +19,9 @@ inline constexpr int kHISTOGRAM_LABEL_ROW_H    = 16;
 inline constexpr int kHISTOGRAM_LABEL_TOP      = 4;
 inline constexpr int kHISTOGRAM_LABEL_AREA_H   = kHISTOGRAM_LABEL_TOP + kHISTOGRAM_LABEL_ROW_H * 4;
 
+// Number of pixels at each 8-bit value of the R, G, B and luma channels.
+using HistogramCounts = std::array<std::array<std::uint64_t, 256>, 4>;
+
 struct HistogramOverlay {
     std::string path_r, path_g, path_b, path_k;
     std::string label_r_text, label_g_text, label_b_text, label_k_text;
@@ -67,12 +70,8 @@ inline std::string histogram_label(char channel, int median, double mean) {
     return buf;
 }
 
-inline HistogramOverlay compute_histogram_overlay(const RgbaBuffer& src) {
-    HistogramOverlay result;
-    if (!src.valid())
-        return result;
-
-    std::array<std::array<std::uint64_t, 256>, 4> counts{};
+inline HistogramCounts count_histogram(const RgbaBuffer& src) {
+    HistogramCounts counts{};
     const std::size_t n   = src.pixel_count();
     const std::uint8_t* p = src.pixels.data();
     for (std::size_t i = 0; i < n; ++i) {
@@ -84,6 +83,16 @@ inline HistogramOverlay compute_histogram_overlay(const RgbaBuffer& src) {
         counts[2][b]++;
         counts[3][luma8(r, g, b)]++;
     }
+    return counts;
+}
+
+inline HistogramOverlay histogram_overlay(const HistogramCounts& counts) {
+    HistogramOverlay result;
+    std::uint64_t n = 0;
+    for (const auto v : counts[0])
+        n += v;
+    if (n == 0)
+        return result;
 
     std::uint64_t max_count = 0;
     for (const auto& c : counts)
@@ -111,6 +120,12 @@ inline HistogramOverlay compute_histogram_overlay(const RgbaBuffer& src) {
     result.label_k_text = histogram_label('K', median_k, histogram_mean(counts[3], n));
 
     return result;
+}
+
+inline HistogramOverlay compute_histogram_overlay(const RgbaBuffer& src) {
+    if (!src.valid())
+        return {};
+    return histogram_overlay(count_histogram(src));
 }
 
 }  // namespace biv::channel

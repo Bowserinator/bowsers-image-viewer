@@ -6,6 +6,8 @@
 #include <type_traits>
 #include <variant>
 
+#include "util/file.hpp"
+
 namespace biv {
 
 // A plain image file living on disk.
@@ -33,7 +35,7 @@ inline std::string display_name(const ImageSource& src) {
         [](const auto& s) -> std::string {
             using T = std::decay_t<decltype(s)>;
             if constexpr (std::is_same_v<T, FileSource>)
-                return s.path.filename().string();
+                return path_to_utf8(s.path.filename());
             else if constexpr (std::is_same_v<T, ArchiveSource>)
                 return s.entry_name;
             else

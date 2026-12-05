@@ -73,9 +73,9 @@ public:
 // Cross-platform per-user config directory for this app.
 inline std::filesystem::path default_config_dir() {
 #if defined(_WIN32)
-    if (const char* appdata = std::getenv("APPDATA"); appdata && *appdata)
+    if (const wchar_t* appdata = _wgetenv(L"APPDATA"); appdata && *appdata)
         return std::filesystem::path(appdata) / kAPP_ID;
-    if (const char* profile = std::getenv("USERPROFILE"); profile && *profile)
+    if (const wchar_t* profile = _wgetenv(L"USERPROFILE"); profile && *profile)
         return std::filesystem::path(profile) / "AppData" / "Roaming" / kAPP_ID;
 #elif defined(__APPLE__)
     if (const char* home = std::getenv("HOME"); home && *home)

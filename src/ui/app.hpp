@@ -116,8 +116,17 @@ private:
     void show_document_pixels();  // channel/heatmap view of m_doc -> viewport
     // Resets the view state and labels for a freshly set m_doc.
     void present_document();
+    // Points the histogram and vectorscope at what is on screen: the GPU
+    // keeps them in step with the shown image, a video's current frame
+    // included, falling back to the CPU where it cannot.
+    void update_scopes();
     void update_vectorscope_overlay();
     void update_histogram_overlay();  // pushes histogram chart data to the viewport overlay
+    void apply_histogram_overlay(const channel::HistogramOverlay& overlay);
+    // Records the pixels now on screen, which the CPU scopes describe.
+    void note_shown_pixels(std::shared_ptr<const colors::RgbaBuffer> pixels);
+    [[nodiscard]] bool scopes_on_cpu() const;
+    [[nodiscard]] const colors::RgbaBuffer* scope_pixels() const;
     void drop_display_pixels();
     [[nodiscard]] view::ViewInputs current_view_inputs() const;
     // Logical size of the area the transparency checkerboard has to cover.
@@ -177,6 +186,8 @@ private:
     bool m_heatmap_enabled       = false;
     bool m_histogram_enabled     = false;
     bool m_vectorscope_enabled   = false;
+    bool m_scopes_on_cpu         = false;  // the GPU could not draw the scope of the current image
+    std::shared_ptr<const colors::RgbaBuffer> m_shown_pixels;
 
     BgColorMode m_bg_color_mode = BgColorMode::Black;
     SortMode m_sort_mode        = SortMode::Name;

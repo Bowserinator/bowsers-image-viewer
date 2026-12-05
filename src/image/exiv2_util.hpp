@@ -5,17 +5,15 @@
 #include <exiv2/exiv2.hpp>
 #include <filesystem>
 
+#include "util/file.hpp"
+
 namespace biv {
 
 // Throws Exiv2::Error when the file can't be opened or isn't a recognised image.
 inline Exiv2::Image::UniquePtr open_image(const std::filesystem::path& path) {
     static const bool kXMP_READY = (Exiv2::XmpParser::initialize(), true);
     (void)kXMP_READY;
-#ifdef _WIN32
-    return Exiv2::ImageFactory::open(path.wstring());
-#else
-    return Exiv2::ImageFactory::open(path.string());
-#endif
+    return Exiv2::ImageFactory::open(path_to_utf8(path));
 }
 
 }  // namespace biv

@@ -26,7 +26,7 @@ import { Sidebar } from "sidebar/sidebar.slint";
 import { FolderRow } from "sidebar/pages/folder_page.slint";
 import { ToastHost, ToastEntry } from "widgets/toast.slint";
 import { Strings } from "strings.slint";
-import { MetaItem } from "sidebar/pages/metadata_page.slint";
+import { MetaItem, MetaSection } from "sidebar/pages/metadata_page.slint";
 import { TooltipLayer } from "widgets/tooltip_layer.slint";
 
 // Palette/Metrics/BgColorMode/SidebarTab are re-exported so C++ gets a
@@ -40,6 +40,7 @@ export {
     ToastEntry,
     FilterParams,
     MetaItem,
+    MetaSection,
     WidgetPalette,
     Palette,
     Metrics,
@@ -185,8 +186,7 @@ export component AppWindow inherits Window {
     in-out property <length> thumbstrip-height: Metrics.thumbstrip-height;
     in property <string> current-file-size: "";
     in property <string> current-file-encoding: "";
-    in property <[MetaItem]> metadata-rows: [];
-    in property <int> metadata-label-chars: 0;
+    in property <[MetaSection]> metadata-sections: [];
 
     // ---- Video / animated GIF playback (driven by VideoController) ----
     in property <bool> video-active: false;
@@ -468,8 +468,7 @@ export component AppWindow inherits Window {
             folder-loading: root.folder-loading;
             folder-row-clicked(i) => { root.request-folder-row-clicked(i); }
             active-tab <=> root.sidebar-active-tab;
-            metadata-rows: root.metadata-rows;
-            metadata-label-chars: root.metadata-label-chars;
+            metadata-sections: root.metadata-sections;
             encoding: root.current-file-encoding;
             channel-mode: root.channel-mode;
             heatmap-enabled: root.heatmap-enabled;

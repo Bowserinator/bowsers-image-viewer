@@ -52,7 +52,7 @@ set(SLINT_FEATURE_RENDERER_SKIA OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
     Slint
     GIT_REPOSITORY https://github.com/slint-ui/slint.git
-    GIT_TAG        v1.17.1
+    GIT_TAG        v1.18.1
     SOURCE_SUBDIR  api/cpp
 )
 
@@ -188,6 +188,7 @@ add_executable(bowsers_image_viewer
     src/ui/gl_program.cpp
     src/ui/gpu_filters.cpp
     src/ui/gpu_image.cpp
+    src/ui/gpu_scopes.cpp
     src/ui/video_controller.cpp   # compiles to a no-op stub when BIV_ENABLE_VIDEO=OFF
     src/platform/windows_file_association.cpp
     src/platform/windows_console.cpp
