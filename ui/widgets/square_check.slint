@@ -5,6 +5,7 @@ import { Icons } from "../icons.slint";
 
 export component SquareCheck inherits Rectangle {
     in property <string> text;
+    in property <color> text-color: Palette.fg-primary;
     in property <bool> checked;
     callback toggled(bool);
 
@@ -31,7 +32,7 @@ export component SquareCheck inherits Rectangle {
         }
         Text {
             text: root.text;
-            color: Palette.fg-primary;
+            color: root.text-color;
             font-size: Metrics.font-size-sm;
             vertical-alignment: center;
         }

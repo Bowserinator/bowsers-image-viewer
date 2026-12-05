@@ -169,6 +169,16 @@ void main() {
     if (cell.x == MID || cell.y == MID)
         px = vec4(vec3(150.0 / 255.0), 80.0 / 255.0);
 
+    vec2 skin_dir = vec2(-0.544639035, -0.838670568);
+    vec2 skin_p = cell + 0.5 - MID;
+    float skin_proj = clamp(dot(skin_p, skin_dir), 0.0, MID - 1.0);
+    float skin_dist = length(skin_p - skin_proj * skin_dir);
+    if (skin_dist < 1.0) {
+        float a = (95.0 / 255.0) * (1.0 - skin_dist);
+        if (a > px.a)
+            px = vec4(220.0 / 255.0, 175.0 / 255.0, 135.0 / 255.0, a);
+    }
+
     float count = texture2D(u_acc, (cell + 0.5) / N).r;
     if (count > 0.5) {
         float peak = texture2D(u_peak, vec2(0.5)).r;

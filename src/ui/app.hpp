@@ -23,6 +23,7 @@
 #include "ui/gpu_image.hpp"
 #include "ui/image_loader.hpp"
 #include "processing/channel_mode.hpp"
+#include "processing/histogram.hpp"
 #include "ui/sidebar/metadata.hpp"
 #include "ui/toast.hpp"
 #include "ui/video_controller.hpp"
@@ -113,6 +114,7 @@ private:
     void update_checkerboard(int displayed_w, int displayed_h);
 
     void update_hover_info(bool inside, int x, int y);
+    void update_scope_hover_marker();
     void show_document_pixels();  // channel/heatmap view of m_doc -> viewport
     // Resets the view state and labels for a freshly set m_doc.
     void present_document();
@@ -188,6 +190,11 @@ private:
     bool m_vectorscope_enabled   = false;
     bool m_scopes_on_cpu         = false;  // the GPU could not draw the scope of the current image
     std::shared_ptr<const colors::RgbaBuffer> m_shown_pixels;
+    std::optional<channel::HistogramCounts> m_histogram_counts;
+    std::uint64_t m_histogram_max_count = 0;
+    bool m_hover_inside                 = false;
+    int m_hover_x                       = 0;
+    int m_hover_y                       = 0;
 
     BgColorMode m_bg_color_mode = BgColorMode::Black;
     SortMode m_sort_mode        = SortMode::Name;

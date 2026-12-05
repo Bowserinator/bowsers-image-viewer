@@ -12,6 +12,20 @@ namespace biv::channel {
 
 inline constexpr int kVECTORSCOPE_SIZE = 320;
 
+struct VectorscopeMarker {
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+inline VectorscopeMarker vectorscope_marker_pos(std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+    constexpr double mid = kVECTORSCOPE_SIZE / 2.0;
+    const double cb      = -0.168736 * r - 0.331264 * g + 0.5 * b;
+    const double cr      = 0.5 * r - 0.418688 * g - 0.081312 * b;
+    const double x       = std::clamp(mid + cb * mid / 128.0, 0.0, static_cast<double>(kVECTORSCOPE_SIZE));
+    const double y       = std::clamp(mid - cr * mid / 128.0, 0.0, static_cast<double>(kVECTORSCOPE_SIZE));
+    return {static_cast<float>(x), static_cast<float>(y)};
+}
+
 // Chroma distribution of an image, drawn the way video vectorscopes do: blue
 // difference on the horizontal axis, red difference on the vertical axis,
 // brighter where more pixels land. The result is a square RGBA image with a
@@ -67,6 +81,26 @@ inline colors::RgbaBuffer compute_vectorscope(const colors::RgbaBuffer& src) {
     for (int i = 0; i < n; ++i) {
         put(i, n / 2, 150, 150, 150, 80);
         put(n / 2, i, 150, 150, 150, 80);
+    }
+
+    // Skin-tone line along the 123 deg +I axis, drawn beneath the trace.
+    constexpr double skin_cos = -0.544639035;
+    constexpr double skin_sin = -0.838670568;
+    const int skin_end        = static_cast<int>(mid);
+    for (int y = 0; y <= skin_end; ++y) {
+        for (int x = 0; x <= skin_end; ++x) {
+            const double px_dx = (x + 0.5) - mid;
+            const double px_dy = (y + 0.5) - mid;
+            const double proj  = std::clamp(px_dx * skin_cos + px_dy * skin_sin, 0.0, mid - 1.0);
+            const double dist  = std::hypot(px_dx - proj * skin_cos, px_dy - proj * skin_sin);
+            if (dist < 1.0) {
+                const auto a = static_cast<std::uint8_t>(95.0 * (1.0 - dist));
+                const auto* cur =
+                    out.pixels.data() + (static_cast<std::size_t>(y) * n + x) * kBYTES_PER_PIXEL;
+                if (a > cur[3])
+                    put(x, y, 220, 175, 135, a);
+            }
+        }
     }
 
     // Constant-luma light green nudged toward the hue the point sits at.

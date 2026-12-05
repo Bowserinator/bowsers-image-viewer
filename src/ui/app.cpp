@@ -289,9 +289,15 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
         note_shown_pixels(std::move(pixels));
     };
     gpu_hooks.show_histogram   = [this](const channel::HistogramCounts& counts) {
+        m_histogram_counts    = counts;
+        m_histogram_max_count = channel::histogram_max_count(counts);
         apply_histogram_overlay(channel::histogram_overlay(counts));
+        update_scope_hover_marker();
     };
-    gpu_hooks.show_vectorscope = [this](slint::Image image) { m_window->set_vectorscope_plot(std::move(image)); };
+    gpu_hooks.show_vectorscope = [this](slint::Image image) {
+        m_window->set_vectorscope_plot(std::move(image));
+        update_scope_hover_marker();
+    };
     gpu_hooks.scope_unavailable = [this] {
         m_scopes_on_cpu = true;
         update_histogram_overlay();
@@ -333,6 +339,10 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
             add_tab(path_from_utf8(r));
     });
     m_window->on_request_show_hover_info_changed([this](bool) { persist_state(); });
+    m_window->on_request_mark_current_color_changed([this](bool) {
+        update_scope_hover_marker();
+        persist_state();
+    });
     m_window->on_request_hover_info([this](bool inside, int x, int y) { update_hover_info(inside, x, y); });
     m_window->on_request_paste([this] { paste_clipboard_image(); });
     m_window->on_request_tab_clicked([this](int i) { switch_tab(i); });
@@ -549,6 +559,10 @@ void AppController::apply_persisted_state() {
         if (auto b = butil::str_to<bool>(*v))
             m_window->set_show_hover_info(*b);
     }
+    if (auto v = m_store->get(kSTORE_KEY_MARK_CURRENT_COLOR)) {
+        if (auto b = butil::str_to<bool>(*v))
+            m_window->set_mark_current_color(*b);
+    }
     if (auto v = m_store->get(kSTORE_KEY_VIDEO_VOLUME)) {
         if (auto n = butil::str_to<double>(*v))
             m_video->set_volume(static_cast<float>(std::clamp(*n, 0.0, 1.0)));
@@ -601,6 +615,7 @@ void AppController::persist_state() {
     m_store->set(kSTORE_KEY_REMEMBER_ZOOM, bool_str(m_remember_zoom));
     m_store->set(kSTORE_KEY_ONLY_IMAGES, bool_str(m_only_images));
     m_store->set(kSTORE_KEY_SHOW_HOVER_INFO, bool_str(m_window->get_show_hover_info()));
+    m_store->set(kSTORE_KEY_MARK_CURRENT_COLOR, bool_str(m_window->get_mark_current_color()));
     m_store->set(kSTORE_KEY_VIDEO_VOLUME, std::to_string(m_video->volume()));
     m_store->set(kSTORE_KEY_VIDEO_TIME_REMAINING, bool_str(m_video->time_display_remaining()));
 
@@ -1913,15 +1928,53 @@ void AppController::sync_thumb_window() {
 }
 
 void AppController::update_hover_info(bool inside, int x, int y) {
-    if (!inside || !m_doc || x < 0 || y < 0 || x >= m_doc->width() || y >= m_doc->height()) {
+    m_hover_inside = inside;
+    m_hover_x      = x;
+    m_hover_y      = y;
+    const auto* buf = scope_pixels();
+    const bool valid = inside && buf && buf->valid() && x >= 0 && y >= 0 && x < buf->width && y < buf->height;
+    if (!valid || !m_window->get_show_hover_info()) {
         m_window->set_hover_info_text(slint::SharedString());
+    } else {
+        const auto* px = buf->pixels.data()
+            + (static_cast<std::size_t>(y) * static_cast<std::size_t>(buf->width) + static_cast<std::size_t>(x))
+                * kBYTES_PER_PIXEL;
+        m_window->set_hover_info_text(slint::SharedString(
+            hover::format_pixel_info(x, y, buf->width, buf->height, px[0], px[1], px[2], px[3])));
+    }
+    update_scope_hover_marker();
+}
+
+void AppController::update_scope_hover_marker() {
+    const auto* buf   = scope_pixels();
+    const bool active = m_window->get_mark_current_color() && m_hover_inside && buf && buf->valid()
+        && m_hover_x >= 0 && m_hover_y >= 0 && m_hover_x < buf->width && m_hover_y < buf->height;
+    if (!active) {
+        m_window->set_histogram_marker_visible(false);
+        m_window->set_vectorscope_marker_visible(false);
         return;
     }
-    const auto& buf = m_doc->pixels();
-    const auto* px  = buf.pixels.data()
-        + (static_cast<std::size_t>(y) * static_cast<std::size_t>(buf.width) + static_cast<std::size_t>(x))
+    const auto* px = buf->pixels.data()
+        + (static_cast<std::size_t>(m_hover_y) * static_cast<std::size_t>(buf->width)
+              + static_cast<std::size_t>(m_hover_x))
             * kBYTES_PER_PIXEL;
-    m_window->set_hover_info_text(slint::SharedString(hover::format_pixel_info(x, y, m_doc->width(), m_doc->height(), px[0], px[1], px[2], px[3])));
+    if (m_histogram_enabled && m_histogram_counts) {
+        const auto pos =
+            channel::histogram_marker_pos(*m_histogram_counts, m_histogram_max_count, px[0], px[1], px[2]);
+        m_window->set_histogram_marker_x(pos.x);
+        m_window->set_histogram_marker_y(pos.y);
+        m_window->set_histogram_marker_visible(true);
+    } else {
+        m_window->set_histogram_marker_visible(false);
+    }
+    if (m_vectorscope_enabled) {
+        const auto pos = channel::vectorscope_marker_pos(px[0], px[1], px[2]);
+        m_window->set_vectorscope_marker_x(pos.x);
+        m_window->set_vectorscope_marker_y(pos.y);
+        m_window->set_vectorscope_marker_visible(true);
+    } else {
+        m_window->set_vectorscope_marker_visible(false);
+    }
 }
 
 void AppController::show_document_pixels() {
@@ -1991,6 +2044,8 @@ void AppController::note_shown_pixels(std::shared_ptr<const colors::RgbaBuffer> 
     if (scopes_on_cpu()) {
         update_histogram_overlay();
         update_vectorscope_overlay();
+    } else {
+        update_scope_hover_marker();
     }
 }
 
@@ -2009,26 +2064,36 @@ void AppController::update_scopes() {
     m_gpu->set_scope(scope);
     m_window->set_histogram_visible(scope == GpuImageView::Scope::Histogram);
     m_window->set_vectorscope_visible(scope == GpuImageView::Scope::Vectorscope);
+    update_scope_hover_marker();
 }
 
 void AppController::update_vectorscope_overlay() {
     const auto* pixels = scope_pixels();
     if (!m_vectorscope_enabled || !pixels) {
         m_window->set_vectorscope_visible(false);
+        update_scope_hover_marker();
         return;
     }
     m_window->set_vectorscope_plot(to_slint_image(channel::compute_vectorscope(*pixels)));
     m_window->set_vectorscope_visible(true);
+    update_scope_hover_marker();
 }
 
 void AppController::update_histogram_overlay() {
     const auto* pixels = scope_pixels();
     if (!m_histogram_enabled || !pixels) {
         m_window->set_histogram_visible(false);
+        m_histogram_counts.reset();
+        m_histogram_max_count = 0;
+        update_scope_hover_marker();
         return;
     }
+    const auto counts     = channel::count_histogram(*pixels);
+    m_histogram_counts    = counts;
+    m_histogram_max_count = channel::histogram_max_count(counts);
     m_window->set_histogram_visible(true);
-    apply_histogram_overlay(channel::compute_histogram_overlay(*pixels));
+    apply_histogram_overlay(channel::histogram_overlay(counts));
+    update_scope_hover_marker();
 }
 
 void AppController::apply_histogram_overlay(const channel::HistogramOverlay& overlay) {
@@ -2044,7 +2109,10 @@ void AppController::apply_histogram_overlay(const channel::HistogramOverlay& ove
 
 void AppController::drop_display_pixels() {
     m_shown_pixels.reset();
+    m_histogram_counts.reset();
+    m_histogram_max_count = 0;
     m_gpu->set_source(nullptr);
+    update_scope_hover_marker();
 }
 
 void AppController::update_checkerboard(int displayed_w, int displayed_h) {

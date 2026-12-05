@@ -27,6 +27,32 @@ struct HistogramOverlay {
     std::string label_r_text, label_g_text, label_b_text, label_k_text;
 };
 
+struct HistogramMarker {
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+inline std::uint64_t histogram_max_count(const HistogramCounts& counts) {
+    std::uint64_t max_count = 0;
+    for (const auto& c : counts)
+        for (const auto v : c)
+            max_count = std::max(max_count, v);
+    return max_count;
+}
+
+inline HistogramMarker histogram_marker_pos(const HistogramCounts& counts, std::uint64_t max_count,
+                                            std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+    const int plot_x  = kHISTOGRAM_MARGIN;
+    const int plot_y  = kHISTOGRAM_LABEL_AREA_H;
+    const int plot_w  = kHISTOGRAM_W - 2 * kHISTOGRAM_MARGIN;
+    const int plot_h  = kHISTOGRAM_H - kHISTOGRAM_LABEL_AREA_H - kHISTOGRAM_MARGIN;
+    const int k       = luma8(r, g, b);
+    const double x    = plot_x + ((static_cast<double>(k) + 0.5) * plot_w) / 256.0;
+    const double frac = max_count > 0 ? static_cast<double>(counts[3][k]) / static_cast<double>(max_count) : 0.0;
+    const double y    = plot_y + plot_h - frac * plot_h;
+    return {static_cast<float>(x), static_cast<float>(y)};
+}
+
 inline std::string build_histogram_path(const std::array<std::uint64_t, 256>& counts, std::uint64_t max_count,
                                          int plot_x, int plot_y, int plot_w, int plot_h) {
     std::string out;
@@ -94,10 +120,7 @@ inline HistogramOverlay histogram_overlay(const HistogramCounts& counts) {
     if (n == 0)
         return result;
 
-    std::uint64_t max_count = 0;
-    for (const auto& c : counts)
-        for (const auto v : c)
-            max_count = std::max(max_count, v);
+    const std::uint64_t max_count = histogram_max_count(counts);
 
     const int plot_x = kHISTOGRAM_MARGIN;
     const int plot_y = kHISTOGRAM_LABEL_AREA_H;

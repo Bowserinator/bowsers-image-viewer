@@ -1,26 +1,85 @@
 // vectorscope_overlay.slint
 // Chroma scope drawn over the top-left of the image viewport. The plot is
 // rendered in C++ and pushed in as an image.
+
 import { Palette } from "../theme.slint";
+import { SquareCheck } from "square_check.slint";
 
 export component VectorscopeOverlay inherits Rectangle {
     in property <bool> active: false;
     in property <image> plot;
+    in-out property <bool> mark-current-color: false;
+    in property <bool> marker-visible: false;
+    in property <float> marker-x: 0;
+    in property <float> marker-y: 0;
+    callback mark-current-color-changed(bool);
 
     visible: root.active;
     cache-rendering-hint: true;
     width: 344px;
-    height: 344px;
+    height: 370px;
     background: #000000a8;
     border-width: 1px;
     border-color: Palette.border;
+    clip: true;
 
-    Image {
-        source: root.plot;
+    Rectangle {
+        x: 12px;
+        y: 12px;
         width: 320px;
         height: 320px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        image-rendering: ImageRendering.pixelated;
+        clip: true;
+
+        Image {
+            source: root.plot;
+            width: 320px;
+            height: 320px;
+            image-rendering: ImageRendering.pixelated;
+        }
+
+        if root.marker-visible: Rectangle {
+            x: root.marker-x * 1px - 6px;
+            y: root.marker-y * 1px - 1px;
+            width: 12px;
+            height: 2px;
+            background: #ff2b2b;
+        }
+        if root.marker-visible: Rectangle {
+            x: root.marker-x * 1px - 1px;
+            y: root.marker-y * 1px - 6px;
+            width: 2px;
+            height: 12px;
+            background: #ff2b2b;
+        }
+    }
+
+    Rectangle {
+        x: 0px;
+        y: 344px;
+        width: parent.width;
+        height: 26px;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 1px;
+            background: #ffffff24;
+        }
+
+        TouchArea {}
+
+        SquareCheck {
+            x: 8px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width - 16px;
+            text: @tr("Mark current color");
+            text-color: #f0f0f0;
+            checked: root.mark-current-color;
+            toggled(c) => {
+                root.mark-current-color = c;
+                root.mark-current-color-changed(c);
+            }
+        }
     }
 }

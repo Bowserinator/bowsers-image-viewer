@@ -3,7 +3,9 @@
 // when ChannelMode.histogram is active. Path data and label text are
 // computed in C++ (see src/processing/histogram.hpp) and pushed in as plain
 // strings, so this component only lays them out.
+
 import { Palette } from "../theme.slint";
+import { SquareCheck } from "square_check.slint";
 
 export component HistogramOverlay inherits Rectangle {
     in property <bool> active: false;
@@ -15,89 +17,141 @@ export component HistogramOverlay inherits Rectangle {
     in property <string> label-g-text: "";
     in property <string> label-b-text: "";
     in property <string> label-k-text: "";
+    in-out property <bool> mark-current-color: false;
+    in property <bool> marker-visible: false;
+    in property <float> marker-x: 0;
+    in property <float> marker-y: 0;
+    callback mark-current-color-changed(bool);
 
     visible: root.active;
     cache-rendering-hint: true;
     width: 400px;
-    height: 300px;
+    height: 326px;
     background: #000000a8;
     border-width: 1px;
     border-color: Palette.border;
     clip: true;
 
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 400;
-        viewbox-height: 300;
-        commands: root.path-r;
-        stroke: #ff5347;
-        stroke-width: 1.5px;
-        fill: transparent;
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 400px;
+        height: 300px;
+        clip: true;
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 400;
+            viewbox-height: 300;
+            commands: root.path-r;
+            stroke: #ff5347;
+            stroke-width: 1.5px;
+            fill: transparent;
+        }
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 400;
+            viewbox-height: 300;
+            commands: root.path-g;
+            stroke: #3ddc6a;
+            stroke-width: 1.5px;
+            fill: transparent;
+        }
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 400;
+            viewbox-height: 300;
+            commands: root.path-b;
+            stroke: #4f9dff;
+            stroke-width: 1.5px;
+            fill: transparent;
+        }
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 400;
+            viewbox-height: 300;
+            commands: root.path-k;
+            stroke: #ffffff;
+            stroke-width: 1.5px;
+            fill: transparent;
+        }
+
+        Text {
+            x: 6px;
+            y: 4px;
+            text: root.label-r-text;
+            color: #ff5347;
+            font-size: 11px;
+        }
+        Text {
+            x: 6px;
+            y: 20px;
+            text: root.label-g-text;
+            color: #3ddc6a;
+            font-size: 11px;
+        }
+        Text {
+            x: 6px;
+            y: 36px;
+            text: root.label-b-text;
+            color: #4f9dff;
+            font-size: 11px;
+        }
+        Text {
+            x: 6px;
+            y: 52px;
+            text: root.label-k-text;
+            color: #f0f0f0;
+            font-size: 11px;
+        }
+
+        if root.marker-visible: Rectangle {
+            x: root.marker-x * 1px - 6px;
+            y: root.marker-y * 1px - 1px;
+            width: 12px;
+            height: 2px;
+            background: #ff2b2b;
+        }
+        if root.marker-visible: Rectangle {
+            x: root.marker-x * 1px - 1px;
+            y: root.marker-y * 1px - 6px;
+            width: 2px;
+            height: 12px;
+            background: #ff2b2b;
+        }
     }
 
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 400;
-        viewbox-height: 300;
-        commands: root.path-g;
-        stroke: #3ddc6a;
-        stroke-width: 1.5px;
-        fill: transparent;
-    }
+    Rectangle {
+        x: 0px;
+        y: 300px;
+        width: parent.width;
+        height: 26px;
 
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 400;
-        viewbox-height: 300;
-        commands: root.path-b;
-        stroke: #4f9dff;
-        stroke-width: 1.5px;
-        fill: transparent;
-    }
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 1px;
+            background: #ffffff24;
+        }
 
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 400;
-        viewbox-height: 300;
-        commands: root.path-k;
-        stroke: #ffffff;
-        stroke-width: 1.5px;
-        fill: transparent;
-    }
+        TouchArea {}
 
-    Text {
-        x: 6px;
-        y: 4px;
-        text: root.label-r-text;
-        color: #ff5347;
-        font-size: 11px;
-    }
-
-    Text {
-        x: 6px;
-        y: 20px;
-        text: root.label-g-text;
-        color: #3ddc6a;
-        font-size: 11px;
-    }
-
-    Text {
-        x: 6px;
-        y: 36px;
-        text: root.label-b-text;
-        color: #4f9dff;
-        font-size: 11px;
-    }
-
-    Text {
-        x: 6px;
-        y: 52px;
-        text: root.label-k-text;
-        color: #f0f0f0;
-        font-size: 11px;
+        SquareCheck {
+            x: 6px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width - 12px;
+            text: @tr("Mark current color");
+            text-color: #f0f0f0;
+            checked: root.mark-current-color;
+            toggled(c) => {
+                root.mark-current-color = c;
+                root.mark-current-color-changed(c);
+            }
+        }
     }
 }

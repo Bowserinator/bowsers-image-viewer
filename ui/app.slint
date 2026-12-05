@@ -117,6 +117,7 @@ export component AppWindow inherits Window {
     in-out property <InterpolationMode> interpolation-mode: InterpolationMode.regular;
     in-out property <bool> tile-image: false;
     in-out property <bool> show-hover-info: false;
+    in-out property <bool> mark-current-color: false;
     in property <string> hover-info-text: "";
     in property <image> tiled-image;
     in property <bool> gpu-view-available: false;
@@ -144,6 +145,12 @@ export component AppWindow inherits Window {
     in property <string> histogram-label-g-text: "";
     in property <string> histogram-label-b-text: "";
     in property <string> histogram-label-k-text: "";
+    in property <bool> histogram-marker-visible: false;
+    in property <float> histogram-marker-x: 0;
+    in property <float> histogram-marker-y: 0;
+    in property <bool> vectorscope-marker-visible: false;
+    in property <float> vectorscope-marker-x: 0;
+    in property <float> vectorscope-marker-y: 0;
     in-out property <bool> image-loading: false;
     in-out property <bool> sidebar-visible: true;
     in-out property <bool> thumbstrip-visible: true;
@@ -323,11 +330,15 @@ export component AppWindow inherits Window {
         ? mod(mod(floor(h-pixel-y), max(1, root.image-height)) + root.image-height, max(1, root.image-height))
         : max(0, min(root.image-height - 1, floor(h-pixel-y)));
 
-    property <string> hover-key: root.show-hover-info && root.h-in-image
+    property <bool> scope-color-marker-active: root.mark-current-color
+        && ((root.channel-mode == ChannelMode.histogram && root.histogram-visible)
+            || (root.channel-mode == ChannelMode.vectorscope && root.vectorscope-visible));
+    property <bool> hover-tracking-active: root.show-hover-info || root.scope-color-marker-active;
+    property <string> hover-key: root.hover-tracking-active && root.h-in-image
         ? root.h-img-x + "," + root.h-img-y
         : "";
     changed hover-key => {
-        root.request-hover-info(root.show-hover-info && root.h-in-image, root.h-img-x, root.h-img-y);
+        root.request-hover-info(root.hover-tracking-active && root.h-in-image, root.h-img-x, root.h-img-y);
     }
 
     // How the picture is sampled; shared with the GPU renderer so both
@@ -360,6 +371,7 @@ export component AppWindow inherits Window {
     callback request-copy();
     callback request-paste();
     callback request-show-hover-info-changed(bool);
+    callback request-mark-current-color-changed(bool);
     callback request-hover-info(bool, int, int);
     callback request-favorite();
     callback request-filter-favorites(bool);
@@ -788,6 +800,11 @@ export component AppWindow inherits Window {
                     label-g-text: root.histogram-label-g-text;
                     label-b-text: root.histogram-label-b-text;
                     label-k-text: root.histogram-label-k-text;
+                    mark-current-color <=> root.mark-current-color;
+                    marker-visible: root.histogram-marker-visible;
+                    marker-x: root.histogram-marker-x;
+                    marker-y: root.histogram-marker-y;
+                    mark-current-color-changed(c) => { root.request-mark-current-color-changed(c); }
                 }
 
                 VectorscopeOverlay {
@@ -795,6 +812,11 @@ export component AppWindow inherits Window {
                     x: Metrics.spacing-md;
                     y: Metrics.spacing-md + (root.show-hover-info ? 24px : 0px);
                     plot: root.vectorscope-plot;
+                    mark-current-color <=> root.mark-current-color;
+                    marker-visible: root.vectorscope-marker-visible;
+                    marker-x: root.vectorscope-marker-x;
+                    marker-y: root.vectorscope-marker-y;
+                    mark-current-color-changed(c) => { root.request-mark-current-color-changed(c); }
                 }
 
                 FilterPanel {
