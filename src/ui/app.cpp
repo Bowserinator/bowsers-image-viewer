@@ -783,7 +783,7 @@ void AppController::restore_window_size() {
             have_y = true;
         }
     }
-    if (have_x && have_y)
+    if (have_x && have_y && !m_saved_window_maximized && !m_window->window().is_maximized())
         m_window->window().set_position(slint::PhysicalPosition({x, y}));
 
     float w = m_default_window_w;

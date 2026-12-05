@@ -25,11 +25,12 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 
 ## Features (For Nerds)
 
-- RGBK histogram
+- RGBK histogram & Vectorscope
 - Async + multithreaded thumbnail and file loading
 - Channel/analysis views: `RGB`, single `R`/`G`/`B` channel isolation,
   `Luminance`, `Saturation` (B&W), `Saturation+Hue` (HSV with value pinned to
   50%), and a luminance heatmap overlay (toggleable).
+- View alpha channel, and various other image filters
 - Pixel-perfect (nearest-neighbor) rendering automatically for any image
   under 64×64 in either dimension; smooth/interpolated otherwise.
     - Toggle between interpolated & pixel-perfect rendering (with optional pixel grid).
