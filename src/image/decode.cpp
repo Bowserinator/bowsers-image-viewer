@@ -370,12 +370,12 @@ std::optional<colors::RgbaBuffer> decode_source(const ImageSource& src, int max_
                     return video::decode_poster_frame(s.path, max_dim);
 #endif
 #ifdef BIV_ENABLE_JPEG
-                // Streams from disk and decodes at reduced size. If this can't
-                // handle the file (misnamed, CMYK, corrupt) fall through to the
-                // general path below.
-                if (max_dim > 0 && (ext == ".jpg" || ext == ".jpeg"))
-                    if (auto thumb = decode_jpeg_scaled(s.path, max_dim))
-                        return thumb;
+                // Streams from disk with libjpeg-turbo (scaled for thumbnails when
+                // max_dim > 0). Falls through to the general path for CMYK,
+                // misnamed, or unsupported files.
+                if (ext == ".jpg" || ext == ".jpeg")
+                    if (auto img = decode_jpeg_scaled(s.path, max_dim))
+                        return img;
 #endif
 #ifdef BIV_ENABLE_PNG
                 // Same idea for PNG: streams from disk and folds each decoded
@@ -427,9 +427,8 @@ std::optional<colors::RgbaBuffer> decode_image_memory(std::span<const std::byte>
 #endif
 #ifdef BIV_ENABLE_JPEG
         case ImageFormat::Jpeg:
-            if (max_dim > 0)
-                if (auto thumb = decode_jpeg_scaled(bytes, max_dim))
-                    return thumb;
+            if (auto img = decode_jpeg_scaled(bytes, max_dim))
+                return img;
             break;
 #endif
 #ifdef BIV_ENABLE_PNG

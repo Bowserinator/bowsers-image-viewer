@@ -3,6 +3,7 @@
 #include <csetjmp>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 
 #include <jpeglib.h>
 
@@ -86,19 +87,22 @@ bool decode(std::FILE* file, const std::uint8_t* memory, std::size_t memory_size
         return false;
     }
 
-    // Pick the largest reduction (1/1, 1/2, 1/4, 1/8) whose output is still at
-    // least thumbnail-sized, so the final resize only ever shrinks.
-    const auto target = channel::thumbnail_size(static_cast<int>(cinfo.image_width), static_cast<int>(cinfo.image_height), max_dim);
-    unsigned denom = 1;
-    while (denom < 8 && cinfo.image_width / (denom * 2) >= static_cast<unsigned>(target.width) &&
-           cinfo.image_height / (denom * 2) >= static_cast<unsigned>(target.height))
-        denom *= 2;
+    if (max_dim > 0) {
+        // Pick the largest reduction (1/1, 1/2, 1/4, 1/8) whose output is still at
+        // least thumbnail-sized, so the final resize only ever shrinks.
+        const auto target =
+            channel::thumbnail_size(static_cast<int>(cinfo.image_width), static_cast<int>(cinfo.image_height), max_dim);
+        unsigned denom = 1;
+        while (denom < 8 && cinfo.image_width / (denom * 2) >= static_cast<unsigned>(target.width) &&
+               cinfo.image_height / (denom * 2) >= static_cast<unsigned>(target.height))
+            denom *= 2;
 
-    raw()->scale_num           = 1;
-    raw()->scale_denom         = denom;
-    raw()->out_color_space     = JCS_EXT_RGBA;
-    raw()->dct_method          = JDCT_IFAST;  // thumbnails: speed over the last bit of accuracy
-    raw()->do_fancy_upsampling = FALSE;
+        raw()->scale_num           = 1;
+        raw()->scale_denom         = denom;
+        raw()->dct_method          = JDCT_IFAST;  // thumbnails: speed over the last bit of accuracy
+        raw()->do_fancy_upsampling = FALSE;
+    }
+    raw()->out_color_space = JCS_EXT_RGBA;
     jpeg_start_decompress(raw());
 
     const auto bytes = rgba_byte_size(cinfo.output_width, cinfo.output_height);
@@ -126,13 +130,19 @@ bool decode(std::FILE* file, const std::uint8_t* memory, std::size_t memory_size
     return true;
 }
 
-// Takes ownership of `decoded`: the reduced image is trimmed to the exact
-// thumbnail size and the malloc'd buffer released.
-colors::RgbaBuffer finish(DecodedJpeg decoded, int max_dim) {
-    auto thumb = channel::make_thumbnail(
-        decoded.pixels, decoded.width, decoded.height, static_cast<std::size_t>(decoded.width) * kBYTES_PER_PIXEL, max_dim);
-    std::free(decoded.pixels);
-    return thumb;
+std::optional<colors::RgbaBuffer> finish(DecodedJpeg decoded, int max_dim) {
+    std::unique_ptr<std::uint8_t, decltype(&std::free)> owner(decoded.pixels, &std::free);
+    if (max_dim > 0)
+        return channel::make_thumbnail(
+            decoded.pixels, decoded.width, decoded.height, static_cast<std::size_t>(decoded.width) * kBYTES_PER_PIXEL, max_dim);
+    const auto bytes = rgba_byte_size(decoded.width, decoded.height);
+    if (!bytes)
+        return std::nullopt;
+    colors::RgbaBuffer buf;
+    buf.width  = decoded.width;
+    buf.height = decoded.height;
+    buf.pixels.assign(decoded.pixels, decoded.pixels + *bytes);
+    return buf;
 }
 
 }  // namespace

@@ -71,6 +71,18 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - `Ctrl+1` … `Ctrl+8` — go to that tab; `Ctrl+9` — go to the last tab
 - `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` — move the current tab left / right
 
+## Screenshots
+
+| Screenshot | Description |
+|---|---|
+| <img src="screenshots/screenshot-metadata.png" width="480"> | Metadata panel with EXIF details and star ratings |
+| <img src="screenshots/screenshot-saturation-heatmap.png" width="480"> | Saturation heatmap overlay |
+| <img src="screenshots/screenshot-superpixels.png" width="480"> | Example of filter + controls |
+| <img src="screenshots/screenshot-tiling.png" width="480"> | Texture tiling mode |
+| <img src="screenshots/screenshot-transparent-bg.png" width="480"> | Transparent background checkerboard (options for white/black/checkerboard) |
+| <img src="screenshots/screenshot-vectorscope.png" width="480"> | Vectorscope with current color marker |
+| <img src="screenshots/screenshot-video.png" width="480"> | Video playback (also works for animated gifs/webp) |
+
 ## Build
 
 Requires: a C++23 compiler (GCC 14+ / Clang 18+ / MSVC 19.38+), CMake 3.25+, a
