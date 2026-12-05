@@ -8,6 +8,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -160,8 +161,6 @@ int main(int argc, char** argv) {
     }
     biv::colors::set_thread_count(static_cast<std::size_t>(jobs));
 
-    biv::platform::register_windows_file_associations();
-
     auto window = AppWindow::create();
     // Wayland/X11 (xdg-compliant WMs, e.g. KWin on KDE) resolve a window's
     // title-bar/taskbar icon by matching this app id against an installed
@@ -188,6 +187,9 @@ int main(int argc, char** argv) {
     window->window().set_size(
         slint::LogicalSize({metrics.get_window_width_default(), metrics.get_window_height_default()}));
     biv::AppController controller(window);
+#ifdef _WIN32
+    std::jthread assoc_thread([] { biv::platform::register_windows_file_associations(); });
+#endif
 
     // Open files from positional args
     const std::string args_str = butil::try_get(*parsed, std::string("args"), std::string(""));

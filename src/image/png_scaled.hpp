@@ -9,7 +9,7 @@
 
 namespace biv {
 
-// Decodes a PNG straight to thumbnail size (<= `max_dim` on the long edge).
+// Decodes a PNG straight to RGBA8 (full-size when `max_dim <= 0`, or <= `max_dim` on the long edge).
 //
 // PNG has no reduced-size decode like JPEG's DCT scaling, so the pixels still
 // have to be inflated and unfiltered; what this avoids is everything around

@@ -741,25 +741,52 @@ struct GpuFilters::Impl {
                     "u_luma", "u_center", "u_width", "u_only", "u_offset", "u_imgsize", "u_grid", "u_tile", "u_stride", "u_clip", "u_tiles"},
                 out, a))
             return false;
-        if (attrib >= 0 && a != attrib)
+        if (attrib >= 0 && a != attrib) {
+            if (out.id) {
+                gl().DeleteProgram(out.id);
+                out = {};
+            }
             return false;
+        }
         attrib = a;
         return true;
     }
 
+    bool ensure(Prog which) {
+        if (!ready)
+            return false;
+        if (programs[static_cast<std::size_t>(which)].id != 0)
+            return true;
+        switch (which) {
+            case Prog::Point: return build(which, kPOINT_BODY);
+            case Prog::Luma: return build(which, kLUMA_BODY);
+            case Prog::Blur: return build(which, kBLUR_BODY);
+            case Prog::Down: return build(which, kDOWN_BODY);
+            case Prog::Diff: return build(which, kDIFF_BODY);
+            case Prog::Sobel: return build(which, kSOBEL_BODY);
+            case Prog::MinMax: return build(which, kMINMAX_BODY);
+            case Prog::Norm: return build(which, kNORM_BODY);
+            case Prog::HighPass: return build(which, kHIGHPASS_BODY);
+            case Prog::Adaptive: return build(which, kADAPTIVE_BODY);
+            case Prog::Fill: return build(which, kFILL_BODY);
+            case Prog::Oklab: return build(which, kOKLAB_BODY, true);
+            case Prog::SlicInit: return build(which, kSLIC_INIT_BODY);
+            case Prog::SlicAssign: return build(which, kSLIC_ASSIGN_BODY);
+            case Prog::SlicUpdate: return build(which, kSLIC_UPDATE_BODY);
+            case Prog::SlicFinal: return build(which, kSLIC_FINAL_BODY, true);
+            case Prog::Median: return build(which, kMEDIAN_BODY);
+            case Prog::ClaheHist: return build(which, kCLAHE_HIST_BODY);
+            case Prog::ClaheLut: return build(which, kCLAHE_LUT_BODY);
+            case Prog::ClaheApply: return build(which, kCLAHE_APPLY_BODY);
+            case Prog::Count: break;
+        }
+        return false;
+    }
+
     bool setup() {
-        const bool ok = build(Prog::Point, kPOINT_BODY) && build(Prog::Luma, kLUMA_BODY) &&
-                        build(Prog::Blur, kBLUR_BODY) && build(Prog::Down, kDOWN_BODY) &&
-                        build(Prog::Diff, kDIFF_BODY) && build(Prog::Sobel, kSOBEL_BODY) &&
-                        build(Prog::MinMax, kMINMAX_BODY) && build(Prog::Norm, kNORM_BODY) &&
-                        build(Prog::HighPass, kHIGHPASS_BODY) && build(Prog::Adaptive, kADAPTIVE_BODY) &&
-                        build(Prog::Fill, kFILL_BODY) && build(Prog::Oklab, kOKLAB_BODY, true) &&
-                        build(Prog::SlicInit, kSLIC_INIT_BODY) && build(Prog::SlicAssign, kSLIC_ASSIGN_BODY) &&
-                        build(Prog::SlicUpdate, kSLIC_UPDATE_BODY) && build(Prog::SlicFinal, kSLIC_FINAL_BODY, true) &&
-                        build(Prog::Median, kMEDIAN_BODY) && build(Prog::ClaheHist, kCLAHE_HIST_BODY) &&
-                        build(Prog::ClaheLut, kCLAHE_LUT_BODY) && build(Prog::ClaheApply, kCLAHE_APPLY_BODY);
-        ready = ok;
-        return ok;
+        attrib = env.expected_attrib;
+        ready  = true;
+        return true;
     }
 
     void teardown() {
@@ -774,7 +801,8 @@ struct GpuFilters::Impl {
                 gl().DeleteProgram(p.id);
             p = {};
         }
-        ready = false;
+        attrib = -1;
+        ready  = false;
     }
 
     // ---- Scratch textures ----
@@ -813,6 +841,8 @@ struct GpuFilters::Impl {
 
     bool run(Prog which, g::GLuint target, int w, int h, std::initializer_list<Input> inputs,
         const Uniforms& set = {}, bool heatmap = false) {
+        if (!ensure(which))
+            return false;
         const auto& p = prog(which);
         gl().BindFramebuffer(g::kFRAMEBUFFER, env.fbo);
         gl().FramebufferTexture2D(g::kFRAMEBUFFER, g::kCOLOR_ATTACHMENT0, g::kTEXTURE_2D, target, 0);

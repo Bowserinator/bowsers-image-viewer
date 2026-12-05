@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "config.hpp"
+#include "filesystem/archive_source.hpp"
 #include "platform/windows_folder_sort.hpp"
 #include "ui/sidebar/metadata.hpp"
 #include "processing/histogram.hpp"
@@ -248,6 +249,11 @@ const char* bool_str(bool v) noexcept {
     return v ? "true" : "false";
 }
 
+bool has_supported_open_extension(const std::filesystem::path& path, bool include_videos) {
+    const auto ext = butil::lower(path_to_utf8(path.extension()));
+    return include_videos ? butil::contains(kALL_EXTENSIONS, ext) : butil::contains(kIMAGE_EXTENSIONS, ext);
+}
+
 }  // namespace
 
 AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_window(std::move(window)) {
@@ -471,9 +477,17 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     m_window->set_folder_rows(m_folder_model);
     m_folder_model->set_sort(m_sort_mode, m_sort_descending);  // sort loaded from the store before the model existed
     m_window->on_request_folder_row_clicked([this](int row) { on_folder_row_clicked(row); });
+    m_loader.set_on_ready([this, alive = m_alive] {
+        slint::invoke_from_event_loop([this, alive] {
+            if (alive->load(std::memory_order_acquire))
+                drain_loader_results();
+        });
+    });
 }
 
 AppController::~AppController() {
+    m_alive->store(false, std::memory_order_release);
+    m_loader.set_on_ready({});
     m_folder_model->on_loading_changed = nullptr;
     persist_state();
 }
@@ -697,6 +711,7 @@ void AppController::clear_viewport_image() {
     m_window->set_image_width(0);
     m_window->set_image_height(0);
     m_window->set_source_label(slint::SharedString());
+    ++m_meta_seq;
     m_window->set_current_file_size(slint::SharedString());
     set_metadata_rows({});
     m_window->set_is_favorited(false);
@@ -704,8 +719,10 @@ void AppController::clear_viewport_image() {
 }
 
 void AppController::show_empty_state(std::string_view message) {
-    m_showing_empty = true;
-    ++m_load_seq;  // ignore in-flight main loads
+    m_showing_empty    = true;
+    m_defer_startup_bg = false;
+    m_early_load_seq   = 0;
+    ++m_load_seq;
     m_window->set_image_loading(false);
     clear_viewport_image();
     if (message.empty())
@@ -824,6 +841,7 @@ void AppController::restore_window_size() {
         m_window->window().set_maximized(true);
         m_maximize_grace_ticks = kMAXIMIZE_GRACE_TICKS;
     }
+    m_last_live_maximized = m_window->window().is_maximized();
 }
 
 void AppController::note_live_window_size() {
@@ -837,7 +855,12 @@ void AppController::note_live_window_size() {
             return;
         m_maximize_grace_ticks = 0;
     }
-    m_saved_window_maximized = m_window->window().is_maximized();
+    const bool maximized = m_window->window().is_maximized();
+    if (maximized != m_last_live_maximized) {
+        m_last_live_maximized = maximized;
+        m_window->invoke_close_settings_popup();
+    }
+    m_saved_window_maximized = maximized;
     // While maximized, the live size/position are the maximized ones; keep
     // the last normal ones so un-maximizing restores them.
     if (m_saved_window_maximized)
@@ -875,9 +898,11 @@ void AppController::set_bg_color_mode(BgColorMode mode) {
     persist_state();
 }
 
-void AppController::invalidate_sibling_caches() {
+void AppController::invalidate_sibling_caches(bool clear_loader_main) {
     ++m_folder_gen;
-    m_loader.clear();
+    m_loader.clear(clear_loader_main);
+    if (clear_loader_main)
+        m_early_load_seq = 0;
     m_thumb_cache.assign(m_dir ? m_dir->siblings().size() : 0, std::nullopt);
     m_thumb_lru.clear();
     m_thumb_lru_pos.clear();
@@ -1104,10 +1129,17 @@ void AppController::undo_last_rating() {
 void AppController::refresh_metadata() {
     if (!m_doc)
         return;
-    const auto meta = sidebar::collect_metadata(
-        m_doc->source(), display_name(m_doc->source()), m_doc->width(), m_doc->height());
-    m_window->set_current_file_size(slint::SharedString(meta.size));
-    set_metadata_rows(meta.rows);
+    const auto& src  = m_doc->source();
+    const auto name  = display_name(src);
+    const int w      = m_doc->width();
+    const int h      = m_doc->height();
+    const auto basic = sidebar::collect_basic_metadata(src, name, w, h);
+    m_window->set_current_file_size(slint::SharedString(basic.size));
+    set_metadata_rows(basic.rows);
+    if (sidebar::needs_async_metadata(src))
+        m_meta_seq = m_loader.request_metadata(src, name, w, h);
+    else
+        ++m_meta_seq;
 }
 
 void AppController::set_metadata_rows(const std::vector<sidebar::MetadataRow>& rows) {
@@ -1162,26 +1194,37 @@ void AppController::toggle_favorite() {
 // `error` non-empty means the file the user asked for could NOT be opened (e.g.
 // unsupported extension): keep the folder's thumbstrip/sidebar context but show
 // the error overlay instead of jumping to some other image in the folder.
-void AppController::adopt_directory(std::optional<DirectoryModel> dir, std::string_view error) {
-    m_current_file_deleted = false;
+void AppController::adopt_directory(
+    std::optional<DirectoryModel> dir, std::string_view error, std::uint64_t early_seq) {
+    m_current_file_deleted       = false;
     m_deleted_file_has_successor = false;
-    m_deleted_file_position = 0;
-    m_dir = std::move(dir);
-    invalidate_sibling_caches();
+    m_deleted_file_position      = 0;
+    m_dir                        = std::move(dir);
+
+    bool can_reuse_early = early_seq != 0 && error.empty() && m_dir && !m_dir->siblings().empty();
+    invalidate_sibling_caches(!can_reuse_early);
     rebuild_visible();
     if (!error.empty()) {
+        if (can_reuse_early)
+            m_loader.clear(true);
         show_empty_state(error);
         return;
     }
     if (m_visible.empty()) {
+        if (can_reuse_early)
+            m_loader.clear(true);
         show_empty_state();
         return;
     }
     m_showing_empty = false;
     m_window->set_viewport_message(slint::SharedString());
-    if (!display_index_of(m_dir->current_index()))
+    if (!display_index_of(m_dir->current_index())) {
         m_dir->jump_to(m_visible.front());
-    refresh_current_image();
+        can_reuse_early = false;
+    }
+    if (!m_doc)
+        m_defer_startup_bg = true;
+    refresh_current_image(can_reuse_early ? early_seq : 0);
     refresh_thumbstrip(true, std::nullopt);
 }
 
@@ -1203,14 +1246,27 @@ void AppController::apply_explorer_folder_sort(const std::filesystem::path& fold
 }
 
 void AppController::open_path(const std::filesystem::path& path) {
-    namespace fs           = std::filesystem;
-    const fs::path folder  = fs::is_directory(path)     ? path
-                            : path.parent_path().empty() ? fs::path(".")
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::file_status st = fs::status(path, ec);
+    const bool is_dir        = fs::is_directory(st);
+    const fs::path folder    = is_dir                       ? path
+                             : path.parent_path().empty() ? fs::path(".")
                                                           : path.parent_path();
+
+    std::uint64_t early_seq = 0;
+    if (!is_dir && fs::is_regular_file(st) && !archive::is_archive_path(path) &&
+        has_supported_open_extension(path, !m_only_images) &&
+        (!m_filter_favorites || is_favorite_source(FileSource{path}))) {
+        early_seq = m_loader.request_main(0, FileSource{path}, m_folder_gen + 1, thumbstrip_active());
+    }
+
     apply_explorer_folder_sort(folder);
 
     auto dir = DirectoryModel::open(path, m_sort_mode, m_sort_descending, !m_only_images);
     if (!dir) {
+        if (early_seq != 0)
+            m_loader.clear(true);
         butil::log.error("Could not open '{}'", path.string());
         const auto name = open_target_name(path);
         show_empty_state(to_std(m_window->global<Strings>().invoke_file_not_found(slint::SharedString(name))));
@@ -1218,16 +1274,15 @@ void AppController::open_path(const std::filesystem::path& path) {
         return;
     }
     if (!dir->target_found()) {
-        // The file exists but isn't a sibling (unsupported extension, or an
-        // archive entry the listing skipped): show an error rather than
-        // falling through to whatever image happens to come first.
+        if (early_seq != 0)
+            m_loader.clear(true);
         const auto name = open_target_name(path);
         adopt_directory(std::move(dir),
             to_std(m_window->global<Strings>().invoke_unsupported_file_type(slint::SharedString(name))));
         m_window->set_current_filename(slint::SharedString(name));
         return;
     }
-    adopt_directory(std::move(dir));
+    adopt_directory(std::move(dir), {}, early_seq);
 }
 
 void AppController::open_files(const std::vector<std::filesystem::path>& paths) {
@@ -1341,7 +1396,9 @@ void AppController::show_tab(int index) {
 }
 
 void AppController::show_memory_image(std::string name, std::shared_ptr<const colors::RgbaBuffer> pixels) {
-    ++m_load_seq;  // ignore in-flight main loads
+    m_defer_startup_bg = false;
+    m_early_load_seq   = 0;
+    ++m_load_seq;
     m_window->set_image_loading(false);
     m_video->stop();
     m_current_file_deleted       = false;
@@ -1561,23 +1618,30 @@ void AppController::set_heatmap(bool enabled) {
         show_document_pixels();
 }
 
-void AppController::refresh_current_image() {
+void AppController::refresh_current_image(std::uint64_t reuse_seq) {
     if (!m_dir || m_dir->siblings().empty() || m_visible.empty())
         return;
     m_showing_empty = false;
     m_window->set_viewport_message(slint::SharedString());
-    m_video->stop();  // navigating away from a video / animated GIF / animated WebP
+    m_video->stop();
     m_window->set_image_loading(true);
     drop_display_pixels();
-    m_window->set_current_image(slint::Image());  // unload previous image while loading
+    m_window->set_current_image(slint::Image());
     m_window->set_has_transparency(false);
     m_has_transparency = false;
     update_favorite_button();
-    m_load_seq = m_loader.request_main(m_dir->current_index(), m_dir->current(), m_folder_gen, thumbstrip_active());
+    if (reuse_seq != 0) {
+        m_load_seq       = reuse_seq;
+        m_early_load_seq = reuse_seq;
+    } else {
+        m_early_load_seq = 0;
+        m_load_seq = m_loader.request_main(m_dir->current_index(), m_dir->current(), m_folder_gen, thumbstrip_active());
+    }
 
-    // Keep the sidebar tree in sync (re-roots it if this folder is outside the tree).
-    if (const auto* f = std::get_if<FileSource>(&m_dir->current()))
-        m_folder_model->show_file(f->path);
+    if (!m_defer_startup_bg) {
+        if (const auto* f = std::get_if<FileSource>(&m_dir->current()))
+            m_folder_model->show_file(f->path);
+    }
 }
 
 void AppController::on_folder_row_clicked(int row) {
@@ -1592,25 +1656,8 @@ void AppController::on_folder_row_clicked(int row) {
         open_path(*p);
 }
 
-void AppController::pump_async_results() {
-    if (!m_window_size_ready) {
-        if (m_restore_frames_left > 0) {
-            --m_restore_frames_left;
-        } else {
-            restore_window_size();
-            m_window_size_ready = true;
-        }
-    } else {
-        note_live_window_size();
-    }
-
-    // Apply any thumbstrip centering requested since the last tick (see
-    // refresh_thumbstrip()) now that a layout pass has had a chance to run.
-    if (m_pending_thumb_center) {
-        m_window->invoke_center_thumbstrip(static_cast<int>(*m_pending_thumb_center));
-        m_pending_thumb_center.reset();
-    }
-
+void AppController::drain_loader_results() {
+    m_loader.ack_notify();
     for (auto& res : m_loader.take_main_results()) {
         if (res.seq == m_load_seq) {
             m_window->set_image_loading(false);
@@ -1624,14 +1671,38 @@ void AppController::pump_async_results() {
             continue;
         if (!thumbstrip_active())
             continue;
-        // Cache failures as empty so the reconcile loop doesn't retry forever.
         insert_thumb(res.index, res.pixels ? to_slint_image(std::move(*res.pixels)) : slint::Image());
     }
+    for (auto& res : m_loader.take_meta_results()) {
+        if (res.seq == m_meta_seq && m_doc && !m_showing_empty) {
+            m_window->set_current_file_size(slint::SharedString(res.meta.size));
+            set_metadata_rows(res.meta.rows);
+        }
+    }
+}
 
-    sync_thumb_window();
+void AppController::pump_async_results() {
+    if (!m_window_size_ready) {
+        if (m_restore_frames_left > 0) {
+            --m_restore_frames_left;
+        } else {
+            restore_window_size();
+            m_window_size_ready = true;
+        }
+    } else {
+        note_live_window_size();
+    }
 
-    // Zoom / fit / viewport can change entirely in Slint; rebuild the
-    // checkerboard when the area it covers actually changes.
+    if (m_pending_thumb_center) {
+        m_window->invoke_center_thumbstrip(static_cast<int>(*m_pending_thumb_center));
+        m_pending_thumb_center.reset();
+    }
+
+    drain_loader_results();
+
+    if (!m_defer_startup_bg)
+        sync_thumb_window();
+
     if (m_has_transparency) {
         if (const auto area = checker_area())
             update_checkerboard(area->first, area->second);
@@ -1641,14 +1712,25 @@ void AppController::pump_async_results() {
 void AppController::apply_main_document(MainLoadResult&& res) {
     if (m_showing_empty || res.folder_gen != m_folder_gen || !m_dir)
         return;
+
+    const bool was_startup_defer = m_defer_startup_bg;
+    m_defer_startup_bg           = false;
+    if (res.seq == m_early_load_seq) {
+        m_early_load_seq = 0;
+        res.index        = m_dir->current_index();
+    }
+
+    auto resume_bg = [&] {
+        if (!was_startup_defer)
+            return;
+        if (const auto* f = std::get_if<FileSource>(&m_dir->current()))
+            m_folder_model->show_file(f->path);
+        sync_thumb_window();
+    };
+
     if (!res.doc) {
         const auto& source = m_dir->siblings().at(res.index);
         butil::log.error("Failed to load '{}'", display_name(source));
-        // Don't leave the previously-displayed file's image/metadata on
-        // screen for what is now a different (failed) file: clear it and
-        // show the same kind of viewport label used for other "nothing to
-        // show" states (e.g. "No favorites in current directory"), naming
-        // the file that failed.
         clear_viewport_image();
         m_window->set_viewport_message(
             m_window->global<Strings>().invoke_failed_to_load(slint::SharedString(display_name(source))));
@@ -1656,6 +1738,7 @@ void AppController::apply_main_document(MainLoadResult&& res) {
         if (auto d = display_index_of(res.index))
             m_window->set_thumb_current_index(static_cast<int>(*d));
         update_favorite_button();
+        resume_bg();
         return;
     }
     m_window->set_viewport_message(slint::SharedString());
@@ -1667,11 +1750,10 @@ void AppController::apply_main_document(MainLoadResult&& res) {
     if (auto d = display_index_of(res.index))
         m_window->set_thumb_current_index(static_cast<int>(*d));
 
-    // Videos and animated GIFs/WebPs: the still on screen is a poster / first
-    // frame; this swaps in live playback (no-op for ordinary images).
     m_video->start(m_doc->source());
 
     sync_active_tab();
+    resume_bg();
 }
 
 void AppController::present_document() {
@@ -1778,7 +1860,8 @@ void AppController::refresh_thumbstrip(bool center, std::optional<std::size_t> p
         if (auto d = display_index_of(m_dir->current_index()))
             m_pending_thumb_center = *d;
     }
-    sync_thumb_window();
+    if (!m_defer_startup_bg)
+        sync_thumb_window();
 }
 
 void AppController::rebuild_thumb_model(std::size_t lo, std::size_t hi) {
@@ -1909,6 +1992,8 @@ void AppController::on_thumbstrip_scrolled(float viewport_x, float viewport_w) {
     }
 
     ensure_thumb_window_materialized(win_lo, win_hi);
+    if (m_defer_startup_bg)
+        return;
 
     submit_display_range(first, last, kThumbPriorityVisible);
     submit_display_range(win_lo, first, kThumbPriorityAdjacent);

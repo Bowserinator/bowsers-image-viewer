@@ -138,6 +138,8 @@ export component Toolbar inherits Rectangle {
     callback bg-color-changed();
     callback interpolation-changed();
     callback show-hover-info-toggled();
+    callback close-settings();
+    close-settings => { settings-popup.close(); }
 
     height: Metrics.toolbar-height;
     background: Palette.bg-panel;

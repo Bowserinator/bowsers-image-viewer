@@ -18,6 +18,7 @@ public:
         gl::GLuint fbo        = 0;  // scratch framebuffer the filters may bind
         gl::GLuint vbo        = 0;  // full-target quad as a triangle strip
         bool half_targets     = false;  // half-float render targets work
+        gl::GLint expected_attrib = -1;
     };
 
     GpuFilters();

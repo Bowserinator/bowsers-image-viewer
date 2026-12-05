@@ -378,12 +378,9 @@ std::optional<colors::RgbaBuffer> decode_source(const ImageSource& src, int max_
                         return img;
 #endif
 #ifdef BIV_ENABLE_PNG
-                // Same idea for PNG: streams from disk and folds each decoded
-                // row straight into the thumbnail, so the full image never
-                // exists. Interlaced or odd files fall through to stb_image.
-                if (max_dim > 0 && ext == ".png")
-                    if (auto thumb = decode_png_scaled(s.path, max_dim))
-                        return thumb;
+                if (ext == ".png")
+                    if (auto img = decode_png_scaled(s.path, max_dim))
+                        return img;
 #endif
                 const auto bytes = read_file_bytes(s.path, kMAX_IMAGE_FILE_BYTES);
                 if (!bytes || bytes->empty()) {
@@ -433,9 +430,8 @@ std::optional<colors::RgbaBuffer> decode_image_memory(std::span<const std::byte>
 #endif
 #ifdef BIV_ENABLE_PNG
         case ImageFormat::Png:
-            if (max_dim > 0)
-                if (auto thumb = decode_png_scaled(bytes, max_dim))
-                    return thumb;
+            if (auto img = decode_png_scaled(bytes, max_dim))
+                return img;
             break;
 #endif
 #ifdef BIV_ENABLE_SVG

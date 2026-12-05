@@ -13,31 +13,49 @@ namespace biv {
 
 namespace {
 
-// Thumbnail decodes are independent single-threaded jobs, so a few of them
-// side by side is close to a linear speed-up on a folder of big files. Leave
-// the rest of the CPU to the UI, the main-view decode and parallel_for().
 std::size_t thumb_worker_count() {
     return std::clamp<std::size_t>(std::thread::hardware_concurrency() / 2, 2, kMAX_THUMB_WORKERS);
 }
 
 }  // namespace
 
-ImageLoader::ImageLoader()
-    : m_main_worker([this](std::stop_token st) { main_loop(st); }) {
-    const auto n = thumb_worker_count();
-    m_thumb_workers.reserve(n);
-    for (std::size_t i = 0; i < n; ++i)
-        m_thumb_workers.emplace_back([this](std::stop_token st) { thumb_loop(st); });
-}
+ImageLoader::ImageLoader() : m_main_worker([this](std::stop_token st) { main_loop(st); }) {}
 
 ImageLoader::~ImageLoader() {
+    set_on_ready({});
     m_main_worker.request_stop();
-    for (auto& w : m_thumb_workers)
-        w.request_stop();
-    // Take the lock so a worker between its predicate check and wait() can't miss the wake-up.
-    { std::lock_guard lk(m_mutex); }
+    if (m_meta_worker.joinable())
+        m_meta_worker.request_stop();
+    {
+        std::lock_guard lk(m_mutex);
+        for (auto& w : m_thumb_workers)
+            w.request_stop();
+    }
     m_main_cv.notify_all();
     m_thumb_cv.notify_all();
+    m_meta_cv.notify_all();
+}
+
+void ImageLoader::set_on_ready(std::function<void()> cb) {
+    std::lock_guard lk(m_notify_mutex);
+    m_on_ready = std::move(cb);
+    m_notify_pending.store(false, std::memory_order_release);
+}
+
+void ImageLoader::ack_notify() noexcept {
+    m_notify_pending.store(false, std::memory_order_release);
+}
+
+void ImageLoader::notify_ready() {
+    if (m_notify_pending.exchange(true, std::memory_order_acq_rel))
+        return;
+    std::function<void()> cb;
+    {
+        std::lock_guard lk(m_notify_mutex);
+        cb = m_on_ready;
+    }
+    if (cb)
+        cb();
 }
 
 std::uint64_t ImageLoader::request_main(
@@ -53,10 +71,14 @@ bool ImageLoader::request_thumb(
     std::size_t index, const ImageSource& src, std::uint64_t folder_gen, std::int32_t priority) {
     std::lock_guard lk(m_mutex);
     if (index < m_thumb_win_lo || index >= m_thumb_win_hi)
-        return false;  // not nearby; never enqueue
+        return false;
+    if (m_thumb_workers.empty()) {
+        const auto n = thumb_worker_count();
+        m_thumb_workers.reserve(n);
+        for (std::size_t i = 0; i < n; ++i)
+            m_thumb_workers.emplace_back([this](std::stop_token st) { thumb_loop(st); });
+    }
     if (m_pending_thumbs.count(index)) {
-        // Re-request while still queued: raise its priority so thumbnails that
-        // just became visible aren't stuck behind lower-priority work.
         for (auto& job : m_thumb_jobs) {
             if (job.index == index) {
                 if (priority > job.priority)
@@ -72,6 +94,16 @@ bool ImageLoader::request_thumb(
     return true;
 }
 
+std::uint64_t ImageLoader::request_metadata(const ImageSource& src, std::string filename, int width, int height) {
+    std::lock_guard lk(m_mutex);
+    if (!m_meta_worker.joinable())
+        m_meta_worker = std::jthread([this](std::stop_token st) { meta_loop(st); });
+    const auto seq = ++m_last_meta_seq;
+    m_meta_request = MetaRequest{seq, src, std::move(filename), width, height};
+    m_meta_cv.notify_one();
+    return seq;
+}
+
 void ImageLoader::set_thumb_window(std::size_t first, std::size_t last) {
     std::lock_guard lk(m_mutex);
     m_thumb_win_lo = first;
@@ -84,9 +116,10 @@ void ImageLoader::set_thumb_window(std::size_t first, std::size_t last) {
     });
 }
 
-void ImageLoader::clear() {
+void ImageLoader::clear(bool clear_main) {
     std::lock_guard lk(m_mutex);
-    m_main_request.reset();
+    if (clear_main)
+        m_main_request.reset();
     m_thumb_jobs.clear();
     m_pending_thumbs.clear();
     m_thumb_win_lo = 0;
@@ -113,6 +146,16 @@ std::vector<ThumbResult> ImageLoader::take_thumb_results() {
     return out;
 }
 
+std::vector<MetaResult> ImageLoader::take_meta_results() {
+    std::lock_guard lk(m_mutex);
+    std::vector<MetaResult> out;
+    out.reserve(m_meta_done.size());
+    for (auto& r : m_meta_done)
+        out.push_back(std::move(r));
+    m_meta_done.clear();
+    return out;
+}
+
 void ImageLoader::main_loop(std::stop_token stop) {
     while (!stop.stop_requested()) {
         std::optional<MainRequest> req;
@@ -133,8 +176,6 @@ void ImageLoader::main_loop(std::stop_token stop) {
         out.folder_gen = req->folder_gen;
         out.index      = req->index;
 
-        // A worker that lets an exception escape takes the whole app down with
-        // std::terminate (bad_alloc on a huge image, say): report it as a failed load.
         try {
             auto decoded = ImageDocument::load(req->source);
             if (decoded) {
@@ -150,8 +191,11 @@ void ImageLoader::main_loop(std::stop_token stop) {
             butil::log.error("Async load of '{}' threw: {}", display_name(req->source), e.what());
         }
 
-        std::lock_guard lk(m_mutex);
-        m_main_done.push_back(std::move(out));
+        {
+            std::lock_guard lk(m_mutex);
+            m_main_done.push_back(std::move(out));
+        }
+        notify_ready();
     }
 }
 
@@ -174,9 +218,6 @@ void ImageLoader::thumb_loop(std::stop_token stop) {
         ThumbResult out;
         out.folder_gen = job->folder_gen;
         out.index      = job->index;
-        // Decode straight to thumbnail size (never the full image). Anything that
-        // goes wrong -- unsupported/corrupt file, absurd dimensions, out of memory --
-        // becomes a black tile so the strip stays consistent and the file isn't retried.
         try {
             out.pixels = decode_thumbnail(job->source, kDEFAULT_THUMBNAIL_MAX_DIM);
         } catch (const std::exception& e) {
@@ -185,9 +226,43 @@ void ImageLoader::thumb_loop(std::stop_token stop) {
         if (!out.pixels)
             out.pixels = channel::make_black_thumbnail();
 
-        std::lock_guard lk(m_mutex);
-        m_pending_thumbs.erase(job->index);
-        m_thumb_done.push_back(std::move(out));
+        {
+            std::lock_guard lk(m_mutex);
+            m_pending_thumbs.erase(job->index);
+            m_thumb_done.push_back(std::move(out));
+        }
+        notify_ready();
+    }
+}
+
+void ImageLoader::meta_loop(std::stop_token stop) {
+    while (!stop.stop_requested()) {
+        std::optional<MetaRequest> req;
+        {
+            std::unique_lock lk(m_mutex);
+            m_meta_cv.wait(lk, [&] { return stop.stop_requested() || m_meta_request.has_value(); });
+            if (stop.stop_requested())
+                break;
+            req = std::move(m_meta_request);
+            m_meta_request.reset();
+        }
+
+        if (!req.has_value())
+            continue;
+
+        MetaResult out;
+        out.seq = req->seq;
+        try {
+            out.meta = sidebar::collect_metadata(req->source, req->filename, req->width, req->height);
+        } catch (const std::exception& e) {
+            butil::log.error("Metadata load of '{}' threw: {}", req->filename, e.what());
+        }
+
+        {
+            std::lock_guard lk(m_mutex);
+            m_meta_done.push_back(std::move(out));
+        }
+        notify_ready();
     }
 }
 

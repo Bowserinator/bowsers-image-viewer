@@ -33,57 +33,108 @@ std::optional<DWORD> read_dword(HKEY key, const wchar_t* name) {
     return value;
 }
 
-std::optional<std::vector<BYTE>> as_single_item_idlist(const std::vector<BYTE>& raw) {
-    if (raw.size() < sizeof(USHORT))
-        return std::nullopt;
-    std::vector<BYTE> buf(raw.size() + sizeof(USHORT), 0);
-    std::memcpy(buf.data(), raw.data(), raw.size());
-    return buf;
+bool build_single_item_idlist(const std::vector<BYTE>& raw, DWORD raw_size, std::vector<BYTE>& out) {
+    if (raw_size < sizeof(USHORT))
+        return false;
+    USHORT cb = 0;
+    std::memcpy(&cb, raw.data(), sizeof(USHORT));
+    if (cb < sizeof(USHORT) || cb > raw_size)
+        return false;
+    out.resize(raw_size + sizeof(USHORT));
+    std::memcpy(out.data(), raw.data(), raw_size);
+    std::memset(out.data() + raw_size, 0, sizeof(USHORT));
+    return true;
 }
 
-std::optional<std::vector<uint8_t>> read_binary_value(HKEY key, const wchar_t* value_name) {
-    DWORD data_size = 0;
-    if (RegQueryValueExW(key, value_name, nullptr, nullptr, nullptr, &data_size) != ERROR_SUCCESS || data_size == 0)
-        return std::nullopt;
-
-    std::vector<uint8_t> buffer(data_size);
-    if (RegQueryValueExW(key, value_name, nullptr, nullptr, buffer.data(), &data_size) != ERROR_SUCCESS)
-        return std::nullopt;
-
-    return buffer;
+bool read_binary_value_into(HKEY key, const wchar_t* value_name, std::vector<BYTE>& buffer, DWORD& out_size) {
+    if (buffer.empty())
+        buffer.resize(256);
+    DWORD type = 0;
+    DWORD data_size = static_cast<DWORD>(buffer.size());
+    LSTATUS rc = RegQueryValueExW(key, value_name, nullptr, &type, buffer.data(), &data_size);
+    if (rc == ERROR_MORE_DATA && data_size > 0) {
+        buffer.resize(data_size);
+        rc = RegQueryValueExW(key, value_name, nullptr, &type, buffer.data(), &data_size);
+    }
+    if (rc != ERROR_SUCCESS || type != REG_BINARY || data_size == 0)
+        return false;
+    out_size = data_size;
+    return true;
 }
 
-// Safely compare PIDLs without passing relative PIDLs directly to SHGetFileInfoW
-bool is_shellbag_node_match(LPCITEMIDLIST candidate_pidl, LPCITEMIDLIST target_node) {
+bool get_pidl_name(IShellFolder* folder, LPCITEMIDLIST pidl, DWORD flags, wchar_t* buf, UINT cap) {
+    if (!folder || !pidl)
+        return false;
+    STRRET sr{};
+    return SUCCEEDED(folder->GetDisplayNameOf(pidl, flags, &sr)) &&
+           SUCCEEDED(StrRetToBufW(&sr, pidl, buf, cap));
+}
+
+struct TargetNames {
+    IShellFolder* folder = nullptr;
+    IShellFolder* desktop = nullptr;
+    LPCITEMIDLIST pidl = nullptr;
+    bool parsing_checked = false;
+    bool has_parsing = false;
+    wchar_t parsing[MAX_PATH] = {};
+    bool display_checked = false;
+    bool has_display = false;
+    wchar_t display[MAX_PATH] = {};
+
+    const wchar_t* get_parsing() {
+        if (!parsing_checked) {
+            parsing_checked = true;
+            has_parsing = get_pidl_name(folder, pidl, SHGDN_INFOLDER | SHGDN_FORPARSING, parsing, MAX_PATH);
+        }
+        return has_parsing ? parsing : nullptr;
+    }
+
+    const wchar_t* get_display() {
+        if (!display_checked) {
+            display_checked = true;
+            IShellFolder* src = folder ? folder : desktop;
+            has_display = get_pidl_name(src, pidl, SHGDN_INFOLDER, display, MAX_PATH);
+            if (!has_display && desktop && folder != desktop)
+                has_display = get_pidl_name(desktop, pidl, SHGDN_INFOLDER, display, MAX_PATH);
+        }
+        return has_display ? display : nullptr;
+    }
+};
+
+bool is_shellbag_node_match(
+    LPCITEMIDLIST candidate_pidl, USHORT cand_cb, LPCITEMIDLIST target_node, USHORT target_cb, TargetNames& target) {
     if (!candidate_pidl || !target_node)
         return false;
 
-    // 1. Direct byte comparison via Shell API
-    if (ILIsEqual(candidate_pidl, target_node))
+    if (cand_cb == target_cb && std::memcmp(candidate_pidl, target_node, target_cb) == 0)
         return true;
 
-    // 2. Fallback: Parse display string from single-item shell extension blocks if available
-    STRRET sr_cand{}, sr_targ{};
-    IShellFolder* desktop = nullptr;
-    bool matched = false;
-
-    if (SUCCEEDED(SHGetDesktopFolder(&desktop))) {
-        wchar_t name_cand[MAX_PATH] = {0};
-        wchar_t name_targ[MAX_PATH] = {0};
-
-        if (SUCCEEDED(desktop->GetDisplayNameOf(candidate_pidl, SHGDN_INFOLDER, &sr_cand)) &&
-            SUCCEEDED(StrRetToBufW(&sr_cand, candidate_pidl, name_cand, MAX_PATH)) &&
-            SUCCEEDED(desktop->GetDisplayNameOf(target_node, SHGDN_INFOLDER, &sr_targ)) &&
-            SUCCEEDED(StrRetToBufW(&sr_targ, target_node, name_targ, MAX_PATH))) {
-            matched = (_wcsicmp(name_cand, name_targ) == 0);
-        }
-        desktop->Release();
+    if (target.folder) {
+        const HRESULT hr = target.folder->CompareIDs(SHCIDS_CANONICALONLY, candidate_pidl, target_node);
+        if (SUCCEEDED(hr) && static_cast<short>(HRESULT_CODE(hr)) == 0)
+            return true;
     }
 
-    return matched;
+    if (const wchar_t* target_parsing = target.get_parsing()) {
+        wchar_t cand_parsing[MAX_PATH]{};
+        if (get_pidl_name(target.folder, candidate_pidl, SHGDN_INFOLDER | SHGDN_FORPARSING, cand_parsing, MAX_PATH))
+            return _wcsicmp(cand_parsing, target_parsing) == 0;
+    }
+
+    if (const wchar_t* target_display = target.get_display()) {
+        wchar_t cand_display[MAX_PATH]{};
+        if (get_pidl_name(target.folder ? target.folder : target.desktop, candidate_pidl, SHGDN_INFOLDER, cand_display, MAX_PATH) ||
+            (target.desktop && target.folder != target.desktop &&
+             get_pidl_name(target.desktop, candidate_pidl, SHGDN_INFOLDER, cand_display, MAX_PATH))) {
+            return _wcsicmp(cand_display, target_display) == 0;
+        }
+    }
+
+    return false;
 }
 
-std::optional<DWORD> walk_bagmru(HKEY parent, LPCITEMIDLIST remaining, DWORD depth) {
+std::optional<DWORD> walk_bagmru(IShellFolder* folder, IShellFolder* desktop, HKEY parent, LPCITEMIDLIST remaining,
+    DWORD depth, std::vector<BYTE>& scratch_raw, std::vector<BYTE>& scratch_idlist) {
     if (!remaining || ILIsEmpty(remaining) || depth >= kMaxDepth)
         return std::nullopt;
 
@@ -97,36 +148,50 @@ std::optional<DWORD> walk_bagmru(HKEY parent, LPCITEMIDLIST remaining, DWORD dep
     if (!this_node)
         return std::nullopt;
 
+    const USHORT this_cb = this_node->mkid.cb;
     LPCITEMIDLIST next = ILGetNext(remaining);
     const bool is_terminal = (!next || ILIsEmpty(next));
 
+    TargetNames target;
+    target.folder = folder;
+    target.desktop = desktop;
+    target.pidl = this_node;
+
     for (DWORD i = 0; i < child_count; ++i) {
-        wchar_t name[16];
+        wchar_t name[64];
         DWORD name_len = std::size(name);
         if (RegEnumKeyExW(parent, i, name, &name_len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS)
             continue;
 
-        const auto raw_pidl = read_binary_value(parent, name);
-        if (!raw_pidl)
+        DWORD raw_size = 0;
+        if (!read_binary_value_into(parent, name, scratch_raw, raw_size))
             continue;
 
-        const auto idlist = as_single_item_idlist(*raw_pidl);
-        if (!idlist)
+        if (!build_single_item_idlist(scratch_raw, raw_size, scratch_idlist))
             continue;
 
-        const auto* candidate_pidl = reinterpret_cast<LPCITEMIDLIST>(idlist->data());
+        const auto* candidate_pidl = reinterpret_cast<LPCITEMIDLIST>(scratch_idlist.data());
+        const USHORT cand_cb = candidate_pidl->mkid.cb;
 
-        if (is_shellbag_node_match(candidate_pidl, this_node)) {
+        if (is_shellbag_node_match(candidate_pidl, cand_cb, this_node, this_cb, target)) {
             HKEY child = nullptr;
             if (RegOpenKeyExW(parent, name, 0, KEY_READ, &child) == ERROR_SUCCESS) {
-                // If we've hit the target end node, grab NodeSlot
                 if (is_terminal) {
                     auto slot = read_dword(child, L"NodeSlot");
                     RegCloseKey(child);
                     ILFree(this_node);
                     return slot;
                 }
-                auto deeper = walk_bagmru(child, next, depth + 1);
+                IShellFolder* child_folder = nullptr;
+                if (folder &&
+                    FAILED(folder->BindToObject(
+                        this_node, nullptr, IID_IShellFolder, reinterpret_cast<void**>(&child_folder)))) {
+                    child_folder = nullptr;
+                }
+                auto deeper = walk_bagmru(
+                    child_folder ? child_folder : folder, desktop, child, next, depth + 1, scratch_raw, scratch_idlist);
+                if (child_folder)
+                    child_folder->Release();
                 RegCloseKey(child);
                 if (deeper) {
                     ILFree(this_node);
@@ -210,7 +275,14 @@ std::optional<ExplorerFolderSort> detect_explorer_folder_sort(const std::filesys
         return std::nullopt;
     }
 
-    const auto slot = walk_bagmru(bagmru, target, 0);
+    IShellFolder* desktop = nullptr;
+    if (FAILED(SHGetDesktopFolder(&desktop)))
+        desktop = nullptr;
+    std::vector<BYTE> scratch_raw;
+    std::vector<BYTE> scratch_idlist;
+    const auto slot = walk_bagmru(desktop, desktop, bagmru, target, 0, scratch_raw, scratch_idlist);
+    if (desktop)
+        desktop->Release();
     RegCloseKey(bagmru);
     ILFree(target);
 

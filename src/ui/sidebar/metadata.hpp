@@ -27,7 +27,9 @@ struct FileMetadata {
 };
 
 // `filename`, `width` and `height` describe the decoded image being shown.
+[[nodiscard]] FileMetadata collect_basic_metadata(const ImageSource& src, const std::string& filename, int width, int height);
 [[nodiscard]] FileMetadata collect_metadata(const ImageSource& src, const std::string& filename, int width, int height);
+[[nodiscard]] bool needs_async_metadata(const ImageSource& src);
 
 // Formats width:height as a human-friendly aspect ratio for the metadata
 // page. When the ratio is close to a well-known one (16:9, 4:3, ...) that

@@ -173,10 +173,11 @@ struct GpuImageView::Impl {
 
     bool ready  = false;
     bool failed = false;
-    bool es2    = false;
-    bool vaos   = false;
-    bool half_targets = false;
-    int max_texture   = 0;
+    bool es2                 = false;
+    bool vaos                = false;
+    bool half_targets        = false;
+    bool half_targets_probed = false;
+    int max_texture          = 0;
 
     Program resample;
     Program tile;
@@ -191,8 +192,12 @@ struct GpuImageView::Impl {
     std::uint64_t src_gen     = 0;  // bumped when the source pixels change
     std::uint64_t content_gen = 0;  // bumped when the texture the tiles come from changes
 
+    bool tile_attempted = false;
+    bool tile_ready     = false;
+
     GpuFilters filters;
-    bool filters_ready = false;
+    bool filters_attempted = false;
+    bool filters_ready     = false;
     channel::Mode mode = channel::Mode::RGB;
     channel::Params params;
     bool heatmap       = false;
@@ -201,7 +206,8 @@ struct GpuImageView::Impl {
     FxKey fx_key;
 
     GpuScopes scopes;
-    bool scopes_ready = false;
+    bool scopes_attempted = false;
+    bool scopes_ready     = false;
     Scope scope       = Scope::None;
     bool scope_stale  = false;  // the scope was just chosen, so it has not been drawn yet
     std::uint64_t scope_gen = 0;  // the src_gen the shown scope was drawn from
@@ -368,19 +374,12 @@ struct GpuImageView::Impl {
 
         const std::string defs = "const int MAX_TAPS = " + std::to_string(kGPU_FILTER_MAX_TAPS) + ";\n";
         const std::string resample_fs = std::string(kFRAGMENT_PRELUDE) + defs + kRESAMPLE_BODY;
-        const std::string tile_fs     = std::string(kFRAGMENT_PRELUDE) + kTILE_BODY;
 
         {
-            // Compile with Slint's state intact; the guard also needs the VAO below.
             const StateGuard guard(*this, -1);
             if (!compile(kQUAD_VERTEX_SOURCE, resample_fs, {"u_src", "u_axis", "u_in_size", "u_out_len", "u_premultiply", "u_finish"},
-                    resample, attrib_resample) ||
-                !compile(kQUAD_VERTEX_SOURCE, tile_fs,
-                    {"u_tile", "u_tile_size", "u_img_size", "u_map", "u_offset", "u_nearest", "u_grid"}, tile,
-                    attrib_tile))
+                    resample, attrib_resample))
                 return fail("shader build failed");
-            if (attrib_resample != attrib_tile)
-                return fail("shader attribute layout differs");
 
             if (vaos) {
                 gl.GenVertexArrays(1, &vao);
@@ -391,17 +390,6 @@ struct GpuImageView::Impl {
             gl.BindBuffer(g::kARRAY_BUFFER, vbo);
             gl.BufferData(g::kARRAY_BUFFER, sizeof(kQUAD), kQUAD.data(), g::kSTATIC_DRAW);
             gl.GenFramebuffers(1, &fbo);
-            half_targets = probe_half_targets();
-            scopes_ready  = scopes.setup({&gl, fbo, vbo});
-            filters_ready = filters.setup({&gl, fbo, vbo, half_targets});
-            if (filters_ready && filters.attrib() != attrib_resample) {
-                filters.teardown();
-                filters_ready = false;
-            }
-            if (!filters_ready) {
-                filters.teardown();
-                butil::log.warn("GPU analysis views unavailable; images are shown unmodified");
-            }
         }
 
         ready = true;
@@ -439,8 +427,14 @@ struct GpuImageView::Impl {
         filter_key = {};
         tile_key   = {};
         fx_key     = {};
-        filters_ready = false;
-        scopes_ready  = false;
+        half_targets        = false;
+        half_targets_probed = false;
+        tile_attempted      = false;
+        tile_ready          = false;
+        filters_attempted   = false;
+        filters_ready       = false;
+        scopes_attempted    = false;
+        scopes_ready        = false;
         pub_image  = {};
         pub_tiled  = {};
         source_dirty = source != nullptr;
@@ -553,7 +547,52 @@ struct GpuImageView::Impl {
         draw_quad();
     }
 
+    bool ensure_half_targets() {
+        if (!half_targets_probed) {
+            half_targets_probed = true;
+            half_targets        = probe_half_targets();
+        }
+        return half_targets;
+    }
+
+    bool ensure_tile() {
+        if (!tile_attempted) {
+            tile_attempted       = true;
+            const std::string fs = std::string(kFRAGMENT_PRELUDE) + kTILE_BODY;
+            tile_ready = compile(kQUAD_VERTEX_SOURCE, fs,
+                {"u_tile", "u_tile_size", "u_img_size", "u_map", "u_offset", "u_nearest", "u_grid"}, tile, attrib_tile);
+            if (tile_ready && attrib_tile != attrib_resample) {
+                gl.DeleteProgram(tile.id);
+                tile       = {};
+                tile_ready = false;
+            }
+        }
+        return tile_ready;
+    }
+
+    bool ensure_filters() {
+        if (!filters_attempted) {
+            filters_attempted = true;
+            (void)ensure_half_targets();
+            filters_ready = filters.setup({&gl, fbo, vbo, half_targets, attrib_resample});
+            if (!filters_ready) {
+                filters.teardown();
+                butil::log.warn("GPU analysis views unavailable; images are shown unmodified");
+            }
+        }
+        return filters_ready;
+    }
+
+    bool ensure_scopes() {
+        if (!scopes_attempted) {
+            scopes_attempted = true;
+            scopes_ready     = scopes.setup({&gl, fbo, vbo});
+        }
+        return scopes_ready;
+    }
+
     bool render_filtered(Tex& from, int w, int h) {
+        (void)ensure_half_targets();
         if (!allocate(mid, w, from.h, half_targets, nullptr) || !allocate(filtered, w, h, false, nullptr))
             return false;
         set_filter(from, g::kNEAREST);
@@ -579,7 +618,7 @@ struct GpuImageView::Impl {
         if (tiled.id && tiled.w == out_w && tiled.h == out_h && key == tile_key)
             return true;
 
-        if (!allocate(tiled, out_w, out_h, false, nullptr))
+        if (!ensure_tile() || !allocate(tiled, out_w, out_h, false, nullptr))
             return false;
         set_filter(tile_tex, g::kNEAREST);
         if (!begin_pass(tiled, tile, attrib_tile))
@@ -672,7 +711,7 @@ struct GpuImageView::Impl {
     void update_scope() {
         if (scope == Scope::None || !src.id)
             return;
-        if (!scopes_ready)
+        if (!ensure_scopes())
             return scope_failed();
         if (!scope_stale && scope_gen == src_gen)
             return;
@@ -716,7 +755,7 @@ struct GpuImageView::Impl {
         in.image_h = src.h;
 
         Tex* base = &src;
-        if (effect_active() && filters_ready && filters.supports(mode)) {
+        if (effect_active() && ensure_filters() && filters.supports(mode)) {
             const FxKey key{src_gen, mode, heatmap, params};
             if (!fx.id || key != fx_key) {
                 set_filter(src, g::kNEAREST);

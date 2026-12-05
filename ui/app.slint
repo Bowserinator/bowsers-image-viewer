@@ -409,6 +409,11 @@ export component AppWindow inherits Window {
     callback request-toast-expired(int);
     callback request-remember-zoom-changed(bool);
     callback request-only-images-changed(bool);
+    callback close-settings-popup();
+    close-settings-popup => { toolbar.close-settings(); }
+
+    changed width => { toolbar.close-settings(); }
+    changed height => { toolbar.close-settings(); }
 
     forward-focus: key-scope;
 
@@ -513,7 +518,7 @@ export component AppWindow inherits Window {
         }
 
         VerticalLayout {
-            Toolbar {
+            toolbar := Toolbar {
                 current-filename: root.current-filename;
                 is-favorited: root.is-favorited;
                 filter-favorites: root.filter-favorites;

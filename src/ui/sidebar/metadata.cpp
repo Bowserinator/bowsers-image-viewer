@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <ctime>
+#include <limits>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -230,61 +231,76 @@ struct ExifRow {
     std::string value;
 };
 
-std::vector<ExifRow> read_exif_rows(const std::filesystem::path& path) {
+template <class Key, class Data>
+std::optional<std::int64_t> find_int(const Data& data, const char* key) {
+    const auto it = data.findKey(Key(key));
+    if (it == data.end())
+        return std::nullopt;
+    const auto value = it->toInt64();
+    if (!it->value().ok())
+        return std::nullopt;
+    return value;
+}
+
+template <class Int>
+std::optional<Int> narrow(const std::optional<std::int64_t>& v) {
+    if (!v || *v < std::numeric_limits<Int>::min() || *v > std::numeric_limits<Int>::max())
+        return std::nullopt;
+    return static_cast<Int>(*v);
+}
+
+rating::RatingSnapshot rating_from_image(const Exiv2::Image& image) {
+    return rating::RatingSnapshot{
+        narrow<std::uint16_t>(find_int<Exiv2::ExifKey>(image.exifData(), "Exif.Image.Rating")),
+        narrow<std::uint16_t>(find_int<Exiv2::ExifKey>(image.exifData(), "Exif.Image.RatingPercent")),
+        narrow<std::int16_t>(find_int<Exiv2::XmpKey>(image.xmpData(), "Xmp.xmp.Rating")),
+    };
+}
+
+std::vector<ExifRow> read_exif_rows_from(const Exiv2::ExifData& d) {
     std::vector<ExifRow> rows;
-    if (path.empty())
+    if (d.empty())
         return rows;
 
-    try {
-        const auto image = open_image(path);
-        image->readMetadata();
-        const auto& d = image->exifData();
-        if (d.empty())
-            return rows;
+    std::size_t order = 0;
+    auto add          = [&](Group g, std::string label, std::string value) {
+        if (!value.empty())
+            rows.push_back({g, order++, std::move(label), std::move(value)});
+    };
 
-        std::size_t order = 0;
-        auto add          = [&](Group g, std::string label, std::string value) {
-            if (!value.empty())
-                rows.push_back({g, order++, std::move(label), std::move(value)});
-        };
+    add(Group::Camera, "Camera",
+        join_with_space(exif_value(d, "Exif.Image.Make"), exif_value(d, "Exif.Image.Model")));
+    add(Group::Camera, "Lens",
+        join_with_space(exif_value(d, "Exif.Photo.LensMake"), exif_value(d, "Exif.Photo.LensModel")));
 
-        add(Group::Camera, "Camera",
-            join_with_space(exif_value(d, "Exif.Image.Make"), exif_value(d, "Exif.Image.Model")));
-        add(Group::Camera, "Lens",
-            join_with_space(exif_value(d, "Exif.Photo.LensMake"), exif_value(d, "Exif.Photo.LensModel")));
+    std::set<std::string> shown;
+    for (const auto& info : kTAGS) {
+        shown.insert(info.key);
+        add(info.group, info.label, exif_value(d, info.key));
+    }
 
-        std::set<std::string> shown;
-        for (const auto& info : kTAGS) {
-            shown.insert(info.key);
-            add(info.group, info.label, exif_value(d, info.key));
+    add(Group::Location, "Position", format_gps(d));
+    add(Group::Location, "Altitude", exif_value(d, "Exif.GPSInfo.GPSAltitude"));
+
+    for (const char* group : {"Image", "Photo"}) {
+        for (const auto& e : d) {
+            if (e.groupName() != group || shown.contains(e.key())
+                || std::ranges::find(kSKIPPED_TAGS, static_cast<int>(e.tag())) != kSKIPPED_TAGS.end())
+                continue;
+            auto value = trim(e.print(&d));
+            if (value.empty() || value[0] == '[' || value[0] == '(' || value.size() > 120)
+                continue;
+            const auto name  = e.tagName();
+            const auto label = e.tagLabel();
+            add(Group::Other, name.starts_with("0x") || label.empty() ? name : label, std::move(value));
+            shown.insert(e.key());
         }
-
-        add(Group::Location, "Position", format_gps(d));
-        add(Group::Location, "Altitude", exif_value(d, "Exif.GPSInfo.GPSAltitude"));
-
-        // Everything else that reads as plain text.
-        for (const char* group : {"Image", "Photo"}) {
-            for (const auto& e : d) {
-                if (e.groupName() != group || shown.contains(e.key())
-                    || std::ranges::find(kSKIPPED_TAGS, static_cast<int>(e.tag())) != kSKIPPED_TAGS.end())
-                    continue;
-                auto value = trim(e.print(&d));
-                if (value.empty() || value[0] == '[' || value[0] == '(' || value.size() > 120)
-                    continue;
-                const auto name  = e.tagName();
-                const auto label = e.tagLabel();
-                add(Group::Other, name.starts_with("0x") || label.empty() ? name : label, std::move(value));
-                shown.insert(e.key());
-            }
-        }
-    } catch (const std::exception&) {
     }
     return rows;
 }
 
-}  // namespace
-
-FileMetadata collect_metadata(const ImageSource& src, const std::string& filename, int width, int height) {
+FileMetadata build_basic_metadata(const ImageSource& src, const std::string& filename, int width, int height,
+    std::filesystem::path* out_exif_path) {
     FileMetadata meta;
     auto text = [&](std::string label, std::string value) {
         if (!value.empty())
@@ -295,7 +311,7 @@ FileMetadata collect_metadata(const ImageSource& src, const std::string& filenam
     };
 
     std::filesystem::path disk_path;
-    std::filesystem::path exif_path;  // empty when EXIF can't be read
+    std::filesystem::path exif_path;
     std::string source_label;
     std::visit(
         [&](const auto& s) {
@@ -303,12 +319,9 @@ FileMetadata collect_metadata(const ImageSource& src, const std::string& filenam
             if constexpr (std::is_same_v<T, FileSource>) {
                 disk_path    = s.path;
                 source_label = "File";
-                // Videos have no EXIF; don't open a multi-GB file for nothing.
                 if (!butil::contains(kVIDEO_EXTENSIONS, butil::lower(s.path.extension().string())))
                     exif_path = s.path;
             } else if constexpr (std::is_same_v<T, ArchiveSource>) {
-                // EXIF for archive entries is skipped: reading it would require
-                // re-extracting the entry on the UI thread.
                 disk_path    = s.archive_path;
                 source_label = "Archive";
             } else {
@@ -340,14 +353,49 @@ FileMetadata collect_metadata(const ImageSource& src, const std::string& filenam
     meta.rows.back().translate_value = true;
     if (!disk_path.empty())
         text("Modified", format_file_time(disk_path));
-    if (!exif_path.empty()) {
-        if (const auto r = rating::read(exif_path); r && (r->exif_rating || r->exif_rating_percent || r->xmp_rating))
-            meta.rows.push_back({MetadataRow::Kind::Stars, "Rating", {}, stars_from(*r), false});
-    }
 
+    if (out_exif_path)
+        *out_exif_path = std::move(exif_path);
+    return meta;
+}
+
+}  // namespace
+
+bool needs_async_metadata(const ImageSource& src) {
+    const auto* f = std::get_if<FileSource>(&src);
+    return f && !butil::contains(kVIDEO_EXTENSIONS, butil::lower(f->path.extension().string()));
+}
+
+FileMetadata collect_basic_metadata(const ImageSource& src, const std::string& filename, int width, int height) {
+    return build_basic_metadata(src, filename, width, height, nullptr);
+}
+
+FileMetadata collect_metadata(const ImageSource& src, const std::string& filename, int width, int height) {
+    std::filesystem::path exif_path;
+    FileMetadata meta = build_basic_metadata(src, filename, width, height, &exif_path);
     if (exif_path.empty())
         return meta;
-    auto exif = read_exif_rows(exif_path);
+
+    auto text = [&](std::string label, std::string value) {
+        if (!value.empty())
+            meta.rows.push_back({MetadataRow::Kind::Text, std::move(label), std::move(value), 0, false});
+    };
+    auto header = [&](std::string title) {
+        meta.rows.push_back({MetadataRow::Kind::Header, std::move(title), {}, 0, false});
+    };
+
+    std::vector<ExifRow> exif;
+    try {
+        const auto image = open_image(exif_path);
+        image->readMetadata();
+        const auto r = rating_from_image(*image);
+        if (r.exif_rating || r.exif_rating_percent || r.xmp_rating)
+            meta.rows.push_back({MetadataRow::Kind::Stars, "Rating", {}, stars_from(r), false});
+        exif = read_exif_rows_from(image->exifData());
+    } catch (const std::exception&) {
+        return meta;
+    }
+
     std::ranges::stable_sort(exif, [](const ExifRow& a, const ExifRow& b) {
         return a.group != b.group ? a.group < b.group : a.order < b.order;
     });

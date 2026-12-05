@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <vector>
 
 #include <jpeglib.h>
 
@@ -151,6 +152,8 @@ std::optional<colors::RgbaBuffer> decode_jpeg_scaled(const std::filesystem::path
     std::FILE* file = fopen_path(path, "rb");
     if (!file)
         return std::nullopt;
+    std::vector<char> buffer(256 * 1024);
+    std::setvbuf(file, buffer.data(), _IOFBF, buffer.size());
     DecodedJpeg decoded;
     const bool ok = decode(file, nullptr, 0, max_dim, &decoded);
     std::fclose(file);

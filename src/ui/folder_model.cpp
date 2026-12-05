@@ -3,7 +3,19 @@
 #include "butil/str.hpp"
 #include "butil/util.hpp"
 
+#if defined(_WIN32)
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0601
+        #undef _WIN32_WINNT
+        #define _WIN32_WINNT 0x0601
+    #endif
+    #include <windows.h>
+#endif
+
 #include <algorithm>
+#include <cctype>
 #include <climits>
 #include <system_error>
 #include <thread>
@@ -35,6 +47,34 @@ bool is_video_name(std::string_view name) {
     return dot != std::string_view::npos && dot != 0 &&
            butil::contains(kVIDEO_EXTENSIONS, butil::lower(name.substr(dot)));
 }
+
+#if defined(_WIN32)
+bool has_ext_w(std::wstring_view name, auto&& list) {
+    const auto dot = name.rfind(L'.');
+    if (dot == std::wstring_view::npos || dot == 0 || name.size() - dot > 8)
+        return false;
+    char buf[8];
+    const std::size_t n = name.size() - dot;
+    for (std::size_t i = 0; i < n; ++i) {
+        const wchar_t ch = name[dot + i];
+        if (ch > 0x7f)
+            return false;
+        buf[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return butil::contains(list, std::string_view(buf, n));
+}
+
+std::string wide_to_utf8(std::wstring_view w) {
+    if (w.empty())
+        return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0)
+        return {};
+    std::string out(static_cast<std::size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), needed, nullptr, nullptr);
+    return out;
+}
+#endif
 
 }  // namespace
 
@@ -300,6 +340,61 @@ FolderModel::ScanResult FolderModel::scan_directory(
     const fs::path& dir, SortMode mode, bool descending, const std::atomic<bool>& cancel) {
     ScanResult out;
 
+#if defined(_WIN32)
+    const fs::path pattern = dir / L"*";
+
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileExW(
+        pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (cancel.load(std::memory_order_relaxed)) {
+                FindClose(h);
+                return {};
+            }
+            const wchar_t* fn = fd.cFileName;
+            if (fn[0] == L'.' && (fn[1] == L'\0' || (fn[1] == L'.' && fn[2] == L'\0')))
+                continue;
+            const std::wstring_view wname(fn);
+            const bool is_dir      = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            const bool is_reparse  = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+            if (!is_dir) {
+                if (!has_ext_w(wname, kALL_EXTENSIONS))
+                    continue;
+                std::error_code e2;
+                if (is_reparse && !fs::is_regular_file(dir / fn, e2))
+                    continue;
+            }
+            const std::string name = wide_to_utf8(wname);
+            if (name.empty())
+                continue;
+            if (out.arena.size() + name.size() >= UINT32_MAX)
+                break;
+            std::uint8_t flags = static_cast<std::uint8_t>(is_dir ? kDir : 0);
+            if (!is_dir && has_ext_w(wname, kVIDEO_EXTENSIONS))
+                flags |= kVideo;
+            std::uint64_t size  = 0;
+            std::int64_t mtime  = 0;
+            if (!is_dir && mode == SortMode::Size) {
+                if (is_reparse) {
+                    std::error_code sec;
+                    const auto s = fs::file_size(dir / fn, sec);
+                    size         = sec ? 0 : static_cast<std::uint64_t>(s);
+                } else {
+                    size = (static_cast<std::uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+                }
+            } else if (mode == SortMode::MTime) {
+                mtime = static_cast<std::int64_t>(
+                    (static_cast<std::uint64_t>(fd.ftLastWriteTime.dwHighDateTime) << 32) |
+                    fd.ftLastWriteTime.dwLowDateTime);
+            }
+            out.entries.push_back(Entry{static_cast<std::uint32_t>(out.arena.size()),
+                static_cast<std::uint32_t>(name.size()), flags, size, mtime});
+            out.arena += name;
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+#else
     std::error_code ec;
     fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec);
     const fs::directory_iterator end;
@@ -321,16 +416,22 @@ FolderModel::ScanResult FolderModel::scan_directory(
         std::uint8_t flags = static_cast<std::uint8_t>(is_dir ? kDir : 0);
         if (!is_dir && is_video_name(name))
             flags |= kVideo;
-        std::error_code sec, mec;
-        const auto size  = is_dir ? 0 : de.file_size(sec);
-        const auto mtime = de.last_write_time(mec);
+        std::uint64_t size = 0;
+        std::int64_t mtime = 0;
+        if (!is_dir && mode == SortMode::Size) {
+            std::error_code sec;
+            const auto v = de.file_size(sec);
+            size         = sec ? 0 : static_cast<std::uint64_t>(v);
+        } else if (mode == SortMode::MTime) {
+            std::error_code mec;
+            const auto v = de.last_write_time(mec);
+            mtime        = mec ? 0 : static_cast<std::int64_t>(v.time_since_epoch().count());
+        }
         out.entries.push_back(Entry{static_cast<std::uint32_t>(out.arena.size()),
-            static_cast<std::uint32_t>(name.size()),
-            flags,
-            sec ? 0 : static_cast<std::uint64_t>(size),
-            mec ? 0 : static_cast<std::int64_t>(mtime.time_since_epoch().count())});
+            static_cast<std::uint32_t>(name.size()), flags, size, mtime});
         out.arena += name;
     }
+#endif
     out.entries.shrink_to_fit();
     out.arena.shrink_to_fit();
 

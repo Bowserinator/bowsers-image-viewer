@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -71,9 +72,10 @@ public:
     void on_thumbstrip_scrolled(float viewport_x, float viewport_w);
 
 private:
-    void adopt_directory(std::optional<DirectoryModel> dir, std::string_view error = {});
+    void adopt_directory(
+        std::optional<DirectoryModel> dir, std::string_view error = {}, std::uint64_t early_seq = 0);
     void apply_explorer_folder_sort(const std::filesystem::path& folder);
-    void refresh_current_image();
+    void refresh_current_image(std::uint64_t reuse_seq = 0);
     void on_folder_row_clicked(int row);
 
     // ---- Tabs ----
@@ -102,7 +104,8 @@ private:
     void refresh_thumbstrip(bool center, std::optional<std::size_t> prev_sibling);
     void teardown_thumbstrip();
     [[nodiscard]] bool thumbstrip_active() const;
-    void pump_async_results();  // UI-thread drain, fired by m_ui_timer
+    void pump_async_results();
+    void drain_loader_results();
     void apply_main_document(MainLoadResult&& res);
     void rebuild_thumb_model(std::size_t lo, std::size_t hi);
     void materialize_default_thumb_window();
@@ -161,7 +164,7 @@ private:
     // image selected when it still exists.
     void refresh_directory_listing();
     // Drops everything keyed by sibling index (loader jobs, thumbnails).
-    void invalidate_sibling_caches();
+    void invalidate_sibling_caches(bool clear_loader_main = true);
     // Shows the "nothing on screen" viewport label. With `message`, shows that
     // error text instead of the empty-state label (see adopt_directory()).
     void show_empty_state(std::string_view message = {});
@@ -217,9 +220,13 @@ private:
     float m_thumbstrip_height_min = 0.0f;
     float m_thumbstrip_height_max = 0.0f;
 
-    std::uint64_t m_folder_gen = 0;  // bumped on every open_path
-    std::uint64_t m_load_seq   = 0;  // seq of the most recently requested main load
-    std::uint64_t m_model_gen  = 0;  // folder gen the thumb model was built for
+    std::uint64_t m_folder_gen     = 0;
+    std::uint64_t m_load_seq       = 0;
+    std::uint64_t m_early_load_seq = 0;
+    std::uint64_t m_meta_seq       = 0;
+    std::uint64_t m_model_gen      = 0;
+    bool m_defer_startup_bg        = false;
+    std::shared_ptr<std::atomic<bool>> m_alive = std::make_shared<std::atomic<bool>>(true);
     ImageLoader m_loader;
 
     // Display index to center the thumbstrip on, applied on the next
@@ -270,6 +277,7 @@ private:
     bool m_saved_window_pos   = false;
     float m_saved_window_scale = 1.0f;
     bool m_saved_window_maximized = false;
+    bool m_last_live_maximized    = false;
     // Ticks left in which a requested maximize may still be pending; the
     // window system reports the new state asynchronously.
     int m_maximize_grace_ticks = 0;

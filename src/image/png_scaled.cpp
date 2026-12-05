@@ -71,7 +71,9 @@ bool run(PngReader& reader,
     MemoryReader* mem,
     int max_dim,
     std::optional<channel::BoxDownscaler>& scaler,
-    std::vector<png_byte>& row) {
+    std::vector<png_byte>& row,
+    colors::RgbaBuffer& full_buf,
+    std::vector<png_bytep>& row_ptrs) {
     png_structp png = reader.png;
     png_infop info  = reader.info;
     if (!png || !info)
@@ -84,8 +86,6 @@ bool run(PngReader& reader,
     else
         png_set_read_fn(png, mem, read_from_memory);
 
-    // A thumbnail doesn't need integrity checks; skipping the per-chunk CRC
-    // also matches stb_image, which never verifies them.
     png_set_crc_action(png, PNG_CRC_QUIET_USE, PNG_CRC_QUIET_USE);
     png_set_user_limits(png, kMAX_IMAGE_DIMENSION, kMAX_IMAGE_DIMENSION);
     png_read_info(png, info);
@@ -94,16 +94,14 @@ bool run(PngReader& reader,
     int bit_depth = 0, color_type = 0, interlace = 0;
     png_get_IHDR(png, info, &width, &height, &bit_depth, &color_type, &interlace, nullptr, nullptr);
 
-    // The header is untrusted: validate before choosing sizes. Adam7 needs the
-    // whole image resident to deinterlace, so it's left to stb_image.
-    if (interlace != PNG_INTERLACE_NONE || !rgba_byte_size(width, height))
+    const auto rgba_bytes = rgba_byte_size(width, height);
+    if (!rgba_bytes)
+        return false;
+    if (max_dim > 0 && interlace != PNG_INTERLACE_NONE)
+        return false;
+    if (interlace != PNG_INTERLACE_NONE && interlace != PNG_INTERLACE_ADAM7)
         return false;
 
-    // Ask libpng for plain 8-bit samples: palette and low-bit gray expanded,
-    // tRNS turned into an alpha channel, 16-bit scaled down. Gray stays gray
-    // and RGB stays RGB (BoxDownscaler takes 1-4 channels), which saves libpng
-    // a gray->RGB and an add-alpha pass over every row. Gamma is ignored, as
-    // stb_image does.
     if (color_type == PNG_COLOR_TYPE_PALETTE)
         png_set_palette_to_rgb(png);
     if (color_type == PNG_COLOR_TYPE_GRAY && bit_depth < 8)
@@ -112,27 +110,63 @@ bool run(PngReader& reader,
         png_set_tRNS_to_alpha(png);
     if (bit_depth == 16)
         png_set_scale_16(png);
+
+    if (max_dim <= 0) {
+        if (color_type == PNG_COLOR_TYPE_GRAY || color_type == PNG_COLOR_TYPE_GRAY_ALPHA)
+            png_set_gray_to_rgb(png);
+        if (!(color_type & PNG_COLOR_MASK_ALPHA) && !png_get_valid(png, info, PNG_INFO_tRNS))
+            png_set_filler(png, 0xff, PNG_FILLER_AFTER);
+        if (interlace == PNG_INTERLACE_ADAM7)
+            png_set_interlace_handling(png);
+    }
     png_read_update_info(png, info);
 
     const int channels = png_get_channels(png, info);
-    if (png_get_bit_depth(png, info) != 8 || channels < 1 || channels > 4 ||
+    if (png_get_bit_depth(png, info) != 8 ||
         png_get_rowbytes(png, info) != static_cast<std::size_t>(width) * static_cast<std::size_t>(channels))
         return false;
 
+    if (max_dim <= 0) {
+        if (channels != kBYTES_PER_PIXEL)
+            return false;
+        const std::size_t stride = static_cast<std::size_t>(width) * kBYTES_PER_PIXEL;
+        full_buf.width           = static_cast<int>(width);
+        full_buf.height          = static_cast<int>(height);
+        full_buf.pixels.resize(*rgba_bytes);
+        if (interlace == PNG_INTERLACE_ADAM7) {
+            row_ptrs.resize(height);
+            for (png_uint_32 y = 0; y < height; ++y)
+                row_ptrs[y] = full_buf.pixels.data() + static_cast<std::size_t>(y) * stride;
+            png_read_image(png, row_ptrs.data());
+        } else {
+            for (png_uint_32 y = 0; y < height; ++y)
+                png_read_row(png, full_buf.pixels.data() + static_cast<std::size_t>(y) * stride, nullptr);
+        }
+        return true;
+    }
+
+    if (channels < 1 || channels > 4)
+        return false;
     row.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(channels));
     scaler.emplace(static_cast<int>(width), static_cast<int>(height), max_dim);
     for (png_uint_32 y = 0; y < height; ++y) {
         png_read_row(png, row.data(), nullptr);
         scaler->add_row(row.data(), channels);
     }
-    return true;  // trailing chunks (png_read_end) are of no interest
+    return true;
 }
 
 std::optional<colors::RgbaBuffer> decode(std::FILE* file, MemoryReader* mem, int max_dim) {
     PngReader reader;
     std::optional<channel::BoxDownscaler> scaler;
     std::vector<png_byte> row;
-    if (!run(reader, file, mem, max_dim, scaler, row) || !scaler || !scaler->complete())
+    colors::RgbaBuffer full_buf;
+    std::vector<png_bytep> row_ptrs;
+    if (!run(reader, file, mem, max_dim, scaler, row, full_buf, row_ptrs))
+        return std::nullopt;
+    if (max_dim <= 0)
+        return full_buf;
+    if (!scaler || !scaler->complete())
         return std::nullopt;
     return scaler->finish();
 }

@@ -11,6 +11,18 @@
 #include <string_view>
 #include <system_error>
 
+#if defined(_WIN32)
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0601
+        #undef _WIN32_WINNT
+        #define _WIN32_WINNT 0x0601
+    #endif
+    #include <windows.h>
+    #include <cwchar>
+#endif
+
 #include "archive_source.hpp"
 #include "config.hpp"
 
@@ -18,10 +30,31 @@ namespace biv {
 
 namespace {
 
-bool has_listed_extension(const std::filesystem::path& p, bool include_videos) {
-    const auto ext = butil::lower(p.extension().string());
+bool has_listed_extension_sv(std::string_view name, bool include_videos) {
+    const auto dot = name.rfind('.');
+    if (dot == std::string_view::npos || dot == 0 || name.size() - dot > 8)
+        return false;
+    const auto ext = butil::lower(name.substr(dot));
     return include_videos ? butil::contains(kALL_EXTENSIONS, ext) : butil::contains(kIMAGE_EXTENSIONS, ext);
 }
+
+#if defined(_WIN32)
+bool has_listed_extension_w(std::wstring_view name, bool include_videos) {
+    const auto dot = name.rfind(L'.');
+    if (dot == std::wstring_view::npos || dot == 0 || name.size() - dot > 8)
+        return false;
+    char buf[8];
+    const std::size_t n = name.size() - dot;
+    for (std::size_t i = 0; i < n; ++i) {
+        const wchar_t ch = name[dot + i];
+        if (ch > 0x7f)
+            return false;
+        buf[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    const std::string_view ext(buf, n);
+    return include_videos ? butil::contains(kALL_EXTENSIONS, ext) : butil::contains(kIMAGE_EXTENSIONS, ext);
+}
+#endif
 
 // A sibling paired with what sort_siblings() needs to order it by Size/MTime.
 // mtime_ticks is a raw clock tick count, not a calendar time: it is only
@@ -68,25 +101,92 @@ std::vector<ImageSource> extract_sources(std::vector<SortableSibling>&& items) {
     return out;
 }
 
-// Lists the image files directly inside `folder` (no recursion), sorted per
-// `sort`. Size/mtime come straight off directory_iterator's cached stat
-// (the OS has already fetched them to answer is_regular_file()), so this
-// costs no syscalls beyond the old name-only listing.
 std::vector<ImageSource> list_folder_images(
     const std::filesystem::path& folder, SortMode sort, bool descending, bool include_videos) {
     std::vector<SortableSibling> items;
-    for (auto& entry : std::filesystem::directory_iterator(folder)) {
-        if (!entry.is_regular_file() || !has_listed_extension(entry.path(), include_videos))
+#if defined(_WIN32)
+    const std::filesystem::path pattern = folder / L"*";
+
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileExW(
+        pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            const wchar_t* fn = fd.cFileName;
+            if (fn[0] == L'.' && (fn[1] == L'\0' || (fn[1] == L'.' && fn[2] == L'\0')))
+                continue;
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+                continue;
+            if (!has_listed_extension_w(fn, include_videos))
+                continue;
+
+            std::filesystem::path full = folder / fn;
+            std::uintmax_t size        = 0;
+            std::int64_t mtime_ticks   = 0;
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                std::error_code ec;
+                if (!std::filesystem::is_regular_file(full, ec))
+                    continue;
+                if (sort == SortMode::Size) {
+                    const auto s = std::filesystem::file_size(full, ec);
+                    size         = ec ? 0 : s;
+                } else if (sort == SortMode::MTime) {
+                    FILETIME ft = fd.ftLastWriteTime;
+                    HANDLE fh   = CreateFileW(full.c_str(), FILE_READ_ATTRIBUTES,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                        FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+                    if (fh != INVALID_HANDLE_VALUE) {
+                        BY_HANDLE_FILE_INFORMATION info{};
+                        if (GetFileInformationByHandle(fh, &info))
+                            ft = info.ftLastWriteTime;
+                        CloseHandle(fh);
+                    }
+                    mtime_ticks = static_cast<std::int64_t>(
+                        (static_cast<std::uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime);
+                }
+            } else {
+                if (sort == SortMode::Size)
+                    size = (static_cast<std::uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+                else if (sort == SortMode::MTime)
+                    mtime_ticks = static_cast<std::int64_t>(
+                        (static_cast<std::uint64_t>(fd.ftLastWriteTime.dwHighDateTime) << 32) |
+                        fd.ftLastWriteTime.dwLowDateTime);
+            }
+            items.push_back(SortableSibling{
+                .source      = FileSource{std::move(full)},
+                .size        = size,
+                .mtime_ticks = mtime_ticks,
+            });
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+#else
+    std::error_code ec;
+    for (auto& entry : std::filesystem::directory_iterator(
+             folder, std::filesystem::directory_options::skip_permission_denied, ec)) {
+        if (!has_listed_extension_sv(entry.path().filename().native(), include_videos))
             continue;
-        std::error_code sec, mec;
-        const auto size  = entry.file_size(sec);
-        const auto mtime = entry.last_write_time(mec);
+        std::error_code rc;
+        if (!entry.is_regular_file(rc))
+            continue;
+        std::uintmax_t size      = 0;
+        std::int64_t mtime_ticks = 0;
+        if (sort == SortMode::Size) {
+            std::error_code sec;
+            const auto v = entry.file_size(sec);
+            size         = sec ? 0 : v;
+        } else if (sort == SortMode::MTime) {
+            std::error_code mec;
+            const auto v = entry.last_write_time(mec);
+            mtime_ticks  = mec ? 0 : v.time_since_epoch().count();
+        }
         items.push_back(SortableSibling{
             .source      = FileSource{entry.path()},
-            .size        = sec ? 0 : size,
-            .mtime_ticks = mec ? 0 : mtime.time_since_epoch().count(),
+            .size        = size,
+            .mtime_ticks = mtime_ticks,
         });
     }
+#endif
     sort_siblings(items, sort, descending);
     return extract_sources(std::move(items));
 }
@@ -186,48 +286,37 @@ std::optional<DirectoryModel> DirectoryModel::open(
             break;  // reached the filesystem root
     }
 
-    if (fs::is_directory(path)) {
+    std::error_code status_ec;
+    const fs::file_status st = fs::status(path, status_ec);
+    const bool target_is_dir = fs::is_directory(st);
+    if (target_is_dir) {
         model.m_root     = path;
         model.m_siblings = list_folder_images(path, sort, descending, include_videos);
-    } else if (fs::exists(path)) {
+        model.m_index        = 0;
+        model.m_target_found = true;
+    } else if (fs::exists(st)) {
         const auto folder = path.parent_path().empty() ? fs::path(".") : path.parent_path();
         model.m_root      = folder;
         model.m_siblings  = list_folder_images(folder, sort, descending, include_videos);
+
+        const fs::path want_name = path.filename();
+        auto it = std::ranges::find_if(model.m_siblings, [&](const ImageSource& s) {
+            return std::holds_alternative<FileSource>(s) && std::get<FileSource>(s).path.filename() == want_name;
+        });
+#if defined(_WIN32)
+        if (it == model.m_siblings.end()) {
+            it = std::ranges::find_if(model.m_siblings, [&](const ImageSource& s) {
+                return std::holds_alternative<FileSource>(s) &&
+                       _wcsicmp(std::get<FileSource>(s).path.filename().c_str(), want_name.c_str()) == 0;
+            });
+        }
+#endif
+        model.m_index        = it != model.m_siblings.end() ? static_cast<std::size_t>(it - model.m_siblings.begin()) : 0;
+        model.m_target_found = it != model.m_siblings.end();
     } else {
         butil::log.error("Path does not exist: '{}'", path.string());
         return std::nullopt;
     }
-
-    // Compare absolute + lexically-normalized forms: sibling paths keep the
-    // form of `folder` (relative when the caller passed one), while `path`
-    // may be written differently ("./img.png", "sub/../img.png"), so a raw
-    // == would miss the requested file and misreport it as unopenable.
-    const fs::path want = fs::absolute(path).lexically_normal();
-    auto matches        = [&](const ImageSource& s) {
-        if (!std::holds_alternative<FileSource>(s))
-            return false;
-        return fs::absolute(std::get<FileSource>(s).path).lexically_normal() == want;
-    };
-    auto it = std::ranges::find_if(model.m_siblings, matches);
-#if defined(_WIN32)
-    // Windows paths are case-insensitive (NTFS): a wrong-case CLI argument is
-    // still the same file. Fallback only, so on POSIX "Img.png" and "img.png"
-    // (which can both exist) never collide.
-    if (it == model.m_siblings.end()) {
-        const auto want_lower = butil::lower(want.generic_string());
-        it                    = std::ranges::find_if(model.m_siblings, [&](const ImageSource& s) {
-            if (!std::holds_alternative<FileSource>(s))
-                return false;
-            return butil::lower(fs::absolute(std::get<FileSource>(s).path).lexically_normal().generic_string()) ==
-                   want_lower;
-        });
-    }
-#endif
-    model.m_index = it != model.m_siblings.end() ? static_cast<std::size_t>(it - model.m_siblings.begin()) : 0;
-    // Opening a folder means index 0 is a legitimate target; an existing
-    // *file* that isn't in the list was filtered out (unsupported extension)
-    // and callers must show an error instead of treating index 0 as it.
-    model.m_target_found = fs::is_directory(path) || it != model.m_siblings.end();
 
     if (model.m_siblings.empty()) {
         butil::log.warn("No images found alongside '{}'", path.string());
