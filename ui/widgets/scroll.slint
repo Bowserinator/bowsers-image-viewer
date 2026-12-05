@@ -99,7 +99,12 @@ export component ScrollView {
 }
 
 export component ListView inherits ScrollView {
-    @children
+    VerticalLayout {
+        alignment: start;
+        spacing: 0px;
+        width: root.visible-width;
+        @children
+    }
     accessible-role: list;
     accessible-orientation: Orientation.vertical;
 }

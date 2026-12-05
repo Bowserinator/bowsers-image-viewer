@@ -1,8 +1,6 @@
 // folder_page.slint
-// "Folder view" sidebar tab: a lazily-loaded directory tree backed by
-// FolderModel (C++). ListView only instantiates the rows on screen, so the
-// row count can be very large.
-import { ListView } from "../../widgets/scroll.slint";
+// Lazily-loaded directory tree sidebar tab.
+import { ScrollView } from "../../widgets/scroll.slint";
 import { Palette, Metrics } from "../../theme.slint";
 import { Icons } from "../../icons.slint";
 
@@ -17,6 +15,62 @@ export struct FolderRow {
     current: bool,
 }
 
+component FolderItem inherits Rectangle {
+    in property <FolderRow> folder-row;
+    in property <length> indent;
+    callback clicked();
+
+    background: touch.has-hover ? Palette.bg-panel-alt : transparent;
+
+    HorizontalLayout {
+        padding-left: Metrics.spacing-sm + root.folder-row.depth * root.indent;
+        padding-right: Metrics.spacing-sm;
+        spacing: Metrics.spacing-xs;
+
+        VerticalLayout {
+            alignment: center;
+            Image {
+                width: root.folder-row.is-dir && root.folder-row.loading ? 0px : 16px;
+                height: 16px;
+                vertical-alignment: center;
+                source: root.folder-row.is-dir
+                    ? (root.folder-row.expanded ? Icons.folder-open : Icons.folder)
+                    : (root.folder-row.is-video ? Icons.video-file : Icons.image);
+                colorize: root.folder-row.current ? Palette.accent : Palette.fg-muted;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Text {
+                width: root.folder-row.is-dir && root.folder-row.loading ? 16px : 0px;
+                text: "\u{2026}";
+                color: Palette.fg-muted;
+                font-size: Metrics.font-size-sm;
+                vertical-alignment: center;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            Text {
+                // width: parent.width;
+                text: root.folder-row.name;
+                color: root.folder-row.current ? Palette.accent : (root.folder-row.is-dir ? Palette.fg-primary : Palette.fg-muted);
+                font-size: Metrics.font-size-md;
+                font-weight: root.folder-row.current ? 700 : 400;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component FolderPage inherits Rectangle {
     in property <[FolderRow]> rows: [];
     in property <bool> loading: false;
@@ -24,6 +78,17 @@ export component FolderPage inherits Rectangle {
 
     property <length> row-height: 22px;
     property <length> indent: 14px;
+
+    property <length> max-scroll-y: max(0px, root.rows.length * root.row-height - sv.visible-height);
+    property <int> window-rows: min(root.rows.length, max(0, ceil(sv.visible-height / root.row-height) + 4));
+    property <int> max-first: max(0, root.rows.length - root.window-rows);
+    property <int> first-row: max(0, min(root.max-first, floor((-sv.viewport-y) / root.row-height) - 1));
+
+    changed max-scroll-y => {
+        if (-sv.viewport-y > root.max-scroll-y) {
+            sv.viewport-y = -root.max-scroll-y;
+        }
+    }
 
     if root.rows.length == 0 : Text {
         x: Metrics.spacing-lg;
@@ -33,59 +98,22 @@ export component FolderPage inherits Rectangle {
         font-size: Metrics.font-size-sm;
     }
 
-    ListView {
-        for row[i] in root.rows : Rectangle {
+    sv := ScrollView {
+        width: 100%;
+        height: parent.height;
+        viewport-width: self.visible-width;
+        viewport-height: root.rows.length * root.row-height;
+        accessible-role: list;
+        accessible-orientation: Orientation.vertical;
+
+        for offset in root.window-rows : FolderItem {
+            x: 0px;
+            y: (root.first-row + offset) * root.row-height;
+            width: sv.visible-width;
             height: root.row-height;
-            background: touch.has-hover ? Palette.bg-panel-alt : transparent;
-
-            HorizontalLayout {
-                padding-left: Metrics.spacing-sm + row.depth * root.indent;
-                padding-right: Metrics.spacing-sm;
-                spacing: Metrics.spacing-xs;
-
-                // Icon: folder (open/closed), video file, or image file; ellipsis
-                // while loading. Wrapped in a centered VerticalLayout so the fixed-
-                // size icon lines up with the label's vertical center, matching the
-                // pattern used elsewhere (see ToolbarIconButton in toolbar.slint).
-                VerticalLayout {
-                    alignment: center;
-                    Image {
-                        width: row.is-dir && row.loading ? 0px : 16px;
-                        height: 16px;
-                        vertical-alignment: center;
-                        source: row.is-dir
-                            ? (row.expanded ? Icons.folder-open : Icons.folder)
-                            : (row.is-video ? Icons.video-file : Icons.image);
-                        colorize: row.current ? Palette.accent : Palette.fg-muted;
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Text {
-                        width: row.is-dir && row.loading ? 16px : 0px;
-                        text: "\u{2026}";
-                        color: Palette.fg-muted;
-                        font-size: Metrics.font-size-sm;
-                        vertical-alignment: center;
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Text {
-                        text: row.name;
-                        color: row.current ? Palette.accent : (row.is-dir ? Palette.fg-primary : Palette.fg-muted);
-                        font-size: Metrics.font-size-md;
-                        font-weight: row.current ? 700 : 400;
-                        overflow: elide;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-
-            touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.row-clicked(i); }
-            }
+            folder-row: root.rows[root.first-row + offset];
+            indent: root.indent;
+            clicked => { root.row-clicked(root.first-row + offset); }
         }
     }
 }
