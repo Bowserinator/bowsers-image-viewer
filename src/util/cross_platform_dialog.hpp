@@ -381,6 +381,12 @@ inline void cleanup_old_print_files(const fs::path& dir) {
 // Public API
 // ---------------------------------------------------------------------------
 
+// Opens `target` (a file or URL) with the default handler.
+// Returns false if nothing could be launched.
+[[nodiscard]] inline bool open_with_default_app(const std::filesystem::path& target) {
+    return detail::open_with_default_app(target);
+}
+
 // Opens the file manager showing `target` (file selected where supported).
 // Directories are simply opened. Returns false if nothing could be launched.
 [[nodiscard]] inline bool reveal_in_file_manager(const std::filesystem::path& target) {

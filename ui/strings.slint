@@ -23,13 +23,29 @@ export global Strings {
     pure public function unsupported-file-type(name: string) -> string {
         return @tr("Unsupported file type: {}", name);
     }
+    pure public function file-no-longer-exists(name: string) -> string {
+        return @tr("File no longer exists: {}", name);
+    }
     pure public function failed-to-load(name: string) -> string {
         return @tr("Failed to load: {}", name);
     }
 
+    // ---- Load toasts ----
+    pure public function image-downscaled(name: string, resolution: string) -> string {
+        return @tr("{} too large, downscaling to {}", name, resolution);
+    }
+    pure public function cpu-fallback(reason: string) -> string {
+        return @tr("Using slower CPU rendering: {}", reason);
+    }
+    out property <string> cpu-reason-no-opengl: @tr("no OpenGL renderer available");
+    out property <string> cpu-reason-missing-entry-points: @tr("OpenGL functions are missing");
+    out property <string> cpu-reason-shader-build-failed: @tr("GPU shader build failed");
+
     // ---- Clipboard ----
     out property <string> clipboard-image-title: @tr("<clipboard image>");
     out property <string> clipboard-no-image: @tr("No image on the clipboard");
+    out property <string> copied-location: @tr("Copied location to clipboard");
+    out property <string> recursive-limit-reached: @tr("Recursive search limit reached (100,000 files)");
 
     // ---- Rating toasts ----
     out property <string> rated: @tr("Rated");

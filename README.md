@@ -22,6 +22,11 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - Dark + light mode
 - Saves last window size + position + monitor
 - Localization in 16 languages! *AI (follows the system language, or set `BIV_LANGUAGE`, e.g. `BIV_LANGUAGE=ja`)
+- Split tab view
+- Hot reloading
+- Recursive search
+- Shuffle asnd slideshow
+- Can read Clip Studio Paint (csp) and Krita (kra) files
 
 ## Features (For Nerds)
 
@@ -37,6 +42,8 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - GPU resampling: zoomed-out images are Catmull-Rom filtered on the GPU.
 - Tile image: repeat the image endlessly in every direction (useful for tiling textures).
 - Hover info: coordinates, RGBA, HCL and hex color of the pixel under the cursor.
+- View panoramas (equirectangular, cylindrical or spherical) and globes (equirectangular or mercator)
+- Map tiles in metadata view from OpenStreetMap
 
 ## Keyboard Shortcuts
 
@@ -46,7 +53,8 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - `Ctrl+C` — copy image to clipboard
 - `Ctrl+V` — paste an image from the clipboard into a new tab
 - `Ctrl+P` — print
-- `f` or `Esc` or `Ctrl+0` — fit to window
+- `Esc` or `Ctrl+0` — fit to window
+- `f` or `f11`  — fullscreen
 - `1` — RGB channel view
 - `2` — Luminance channel view
 - `3` — Saturation channel view
@@ -71,6 +79,7 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - `Ctrl+Tab` / `Ctrl+Shift+Tab` — next / previous tab (also `Ctrl+PageDown` / `Ctrl+PageUp`)
 - `Ctrl+1` … `Ctrl+8` — go to that tab; `Ctrl+9` — go to the last tab
 - `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` — move the current tab left / right
+- `Ctrl+\` — Split tab
 
 ## Screenshots
 
@@ -83,6 +92,9 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 | <img src="screenshots/screenshot-transparent-bg.png" width="480"> | Transparent background checkerboard (options for white/black/checkerboard) |
 | <img src="screenshots/screenshot-vectorscope.png" width="480"> | Vectorscope with current color marker |
 | <img src="screenshots/screenshot-video.png" width="480"> | Video playback (also works for animated gifs/webp) |
+| <img src="screenshots/screenshot-geometa.png" width="480"> | Geo-metadata with map |
+| <img src="screenshots/screenshot-globe.png" width="480"> | Globe and panorama view |
+| <img src="screenshots/screenshot-split-tabs.png" width="480"> | Split tabs like in vscode |
 
 ## Build
 
@@ -161,6 +173,12 @@ Options take a separate value, not `=`: use `--channel luma`, not
 - `--jobs N` / `-j N` — threads for parallel image processing (default `8`)
 - `--version` — print version and exit
 - `--help` / `-h` — show usage
+
+Environment variables:
+
+- `BIV_LOG_LEVEL` — minimum log level: `debug`, `info` (default), `warn`,
+  `error` or `critical`. `debug` is verbose and prints a warning at startup.
+- `BIV_LANGUAGE` — UI language, e.g. `BIV_LANGUAGE=ja`
 
 ## Known Issues
 

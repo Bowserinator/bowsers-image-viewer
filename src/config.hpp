@@ -31,6 +31,11 @@ inline constexpr std::array<std::string_view, 14> kIMAGE_EXTENSIONS{
     ".jxl",
 };
 
+inline constexpr std::array<std::string_view, 2> kART_EXTENSIONS{
+    ".clip",
+    ".kra",
+};
+
 // ---- Video extensions ----
 // Played through FFmpeg (video/video_player.hpp). ".gif" and ".webp" stay in
 // kIMAGE_EXTENSIONS: they load as a still image and switch to playback when
@@ -74,7 +79,7 @@ inline constexpr auto kALL_EXTENSIONS = kIMAGE_EXTENSIONS;
 #endif
 
 // Extensions whose format can contain an alpha channel.
-inline constexpr std::array<std::string_view, 9> kTRANSPARENT_EXTENSIONS{
+inline constexpr std::array<std::string_view, 11> kTRANSPARENT_EXTENSIONS{
     ".png",
     ".gif",
     ".tga",
@@ -84,7 +89,28 @@ inline constexpr std::array<std::string_view, 9> kTRANSPARENT_EXTENSIONS{
     ".webp",
     ".svg",
     ".jxl",
+    ".clip",
+    ".kra",
 };
+
+inline bool is_supported_extension(std::string_view lower_ext, bool include_videos, bool include_art) {
+    for (auto ext : kIMAGE_EXTENSIONS)
+        if (lower_ext == ext)
+            return true;
+    if (include_art)
+        for (auto ext : kART_EXTENSIONS)
+            if (lower_ext == ext)
+                return true;
+#ifdef BIV_ENABLE_VIDEO
+    if (include_videos)
+        for (auto ext : kVIDEO_EXTENSIONS)
+            if (lower_ext == ext)
+                return true;
+#else
+    (void)include_videos;
+#endif
+    return false;
+}
 
 // ---- RGBA pixel constants ----
 inline constexpr int kBYTES_PER_PIXEL          = 4;
@@ -129,6 +155,10 @@ inline constexpr std::size_t kTHUMB_CACHE_CAP   = 128;
 // uses half the hardware threads, at least 2). One slow file, such as a huge
 // PNG, must not hold up every thumbnail queued behind it.
 inline constexpr std::size_t kMAX_THUMB_WORKERS = 4;
+// Upper bound on threads decoding the main image (ui/image_loader.cpp uses
+// half the hardware threads, at least 2). Switching images while one is still
+// decoding must not wait for that decode to finish.
+inline constexpr std::size_t kMAX_MAIN_WORKERS = 4;
 // When a decoded image is at least this many times larger than its thumbnail
 // on both axes, image/thumbnail.cpp shrinks it with one streaming area-average
 // pass instead of a general resample (much cheaper, same result at that ratio).
@@ -205,5 +235,16 @@ inline constexpr float kDEFAULT_VIDEO_VOLUME  = 1.0f;
 
 // ---- Archives ----
 inline constexpr std::size_t kARCHIVE_BLOCK_SIZE = 16 * 1024;
+
+// ---- Recursive search, hot reload, preload, slideshow, split view ----
+inline constexpr std::size_t kMAX_RECURSIVE_FILES    = 100000;
+inline constexpr int kHOT_RELOAD_MIN_INTERVAL_MS     = 1000;
+inline constexpr std::size_t kPRELOAD_CACHE_CAPACITY = 5;
+inline constexpr std::uintmax_t kPRELOAD_MAX_BYTES   = 20ULL * 1024ULL * 1024ULL;
+inline constexpr int kPRELOAD_NEIGHBOR_RADIUS        = 2;
+inline constexpr int kMAX_SPLIT_PANES                = 4;
+inline constexpr int kSLIDESHOW_DURATION_MS          = 5000;
+inline constexpr int kSLIDESHOW_FADE_MS              = 800;
+inline constexpr float kSLIDESHOW_ZOOM_START         = 1.08f;
 
 }  // namespace biv

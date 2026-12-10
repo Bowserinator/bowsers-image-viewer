@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -13,16 +14,21 @@
 #include <vector>
 
 #ifdef _WIN32
-#    ifndef WIN32_LEAN_AND_MEAN
-#        define WIN32_LEAN_AND_MEAN
-#    endif
-#    ifndef NOMINMAX
-#        define NOMINMAX
-#    endif
-#    include <windows.h>
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <windows.h>
+
+    #ifdef ERROR
+        #undef ERROR
+    #endif
 #endif
 
 #include "config.hpp"
+#include "image/exiv2_util.hpp"
 #include "platform/windows_argv.hpp"
 #include "platform/windows_console.hpp"
 #include "platform/windows_file_association.hpp"
@@ -37,8 +43,8 @@ namespace {
 std::string normalize_chinese(std::string language) {
     if (language != "zh" && !language.starts_with("zh_"))
         return language;
-    const bool traditional = language.contains("Hant") || language.ends_with("_TW") ||
-                             language.ends_with("_HK") || language.ends_with("_MO");
+    const bool traditional = language.contains("Hant") || language.ends_with("_TW") || language.ends_with("_HK") ||
+                             language.ends_with("_MO");
     return traditional ? "zh_TW" : "zh_CN";
 }
 
@@ -86,11 +92,47 @@ void select_ui_language() {
             return;
 }
 
+std::optional<butil::Priority> parse_log_level(std::string_view name) {
+    const std::string level = butil::lower(name);
+    if (level == "debug")
+        return butil::Priority::DEBUG;
+    if (level == "info")
+        return butil::Priority::INFO;
+    if (level == "warn" || level == "warning")
+        return butil::Priority::WARN;
+    if (level == "error")
+        return butil::Priority::ERROR;
+    if (level == "critical")
+        return butil::Priority::CRITICAL;
+    return std::nullopt;
+}
+
+// Minimum level comes from BIV_LOG_LEVEL (debug, info, warn, error, critical); info by default.
+void configure_logging() {
+    auto level = butil::Priority::INFO;
+    std::string_view rejected;
+    const char* requested = std::getenv("BIV_LOG_LEVEL");
+    if (requested && *requested) {
+        if (const auto parsed = parse_log_level(requested))
+            level = *parsed;
+        else
+            rejected = requested;
+    }
+    butil::log.set_priority(level);
+    butil::tlog.set_priority(level);
+
+    if (!rejected.empty())
+        butil::log.warn("Unknown BIV_LOG_LEVEL '{}'; use debug, info, warn, error or critical. Using info.", rejected);
+    if (level == butil::Priority::DEBUG)
+        butil::log.warn("Debug logging is on (BIV_LOG_LEVEL=debug). Output is verbose and may slow the viewer.");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     // GUI-subsystem Windows build: reconnect stdout/stderr when started from a terminal.
     biv::platform::attach_parent_console();
+    configure_logging();
 
     // On Windows, argv is decoded using the process's ANSI code page and
     // silently mangles any argument containing a character outside it --
@@ -160,6 +202,15 @@ int main(int argc, char** argv) {
         return 1;
     }
     biv::colors::set_thread_count(static_cast<std::size_t>(jobs));
+
+    // Declared before the window so it runs after the window and controller are gone.
+    struct Exiv2Shutdown {
+        ~Exiv2Shutdown() { biv::shutdown_exiv2(); }
+    } exiv2_shutdown;
+
+    // Prefer a native OpenGL renderer unless the user picked a backend themselves.
+    if (!std::getenv("SLINT_BACKEND") && !std::getenv("SLINT_RENDERER"))
+        slint::select_backend({.graphics_api = slint::GraphicsAPI::OpenGL});
 
     auto window = AppWindow::create();
     // Wayland/X11 (xdg-compliant WMs, e.g. KWin on KDE) resolve a window's

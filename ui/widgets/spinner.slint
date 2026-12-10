@@ -1,0 +1,42 @@
+// spinner.slint
+// Standalone circular spinning loader indicator.
+
+import { Palette } from "../theme.slint";
+
+export component Spinner inherits Rectangle {
+    in property <length> size: 22px;
+    in property <color> stroke-color: Palette.accent;
+    in property <color> track-color: Palette.border;
+    in property <length> stroke-width: 2.5px;
+
+    width: root.size;
+    height: root.size;
+
+    property <angle> spin-angle: mod(animation-tick() / 1ms, 900) / 900 * 360deg;
+
+    // Track ring
+    Rectangle {
+        border-radius: self.width / 2;
+        border-width: root.stroke-width;
+        border-color: root.track-color;
+    }
+
+    // Rotating arc
+    Path {
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.stroke-color;
+        stroke-width: root.stroke-width;
+        transform-rotation: root.spin-angle;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+
+        MoveTo { x: 12; y: 2; }
+        ArcTo {
+            radius-x: 10;
+            radius-y: 10;
+            x: 22;
+            y: 12;
+            sweep: true;
+        }
+    }
+}

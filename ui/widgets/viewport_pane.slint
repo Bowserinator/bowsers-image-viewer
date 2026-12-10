@@ -1,0 +1,543 @@
+// Single split-view pane: tab strip, 2D/3D image viewport, drag-and-drop
+// target, and per-pane scope overlays.
+
+import {
+    Palette,
+    Metrics,
+    BgColorMode,
+    InterpolationMode,
+    PanoramaMode,
+} from "../theme.slint";
+import { ChannelMode } from "../sidebar/pages/image_ops_page.slint";
+import { TabBar, TabEntry } from "tabbar.slint";
+import { ViewportLegend } from "viewport_legend.slint";
+import { HistogramOverlay } from "histogram_overlay.slint";
+import { VectorscopeOverlay } from "vectorscope_overlay.slint";
+
+export struct PaneState {
+    id: int,
+    x-fraction: float,
+    width-fraction: float,
+    focused: bool,
+    tabs: [TabEntry],
+    current-image: image,
+    tiled-image: image,
+    panorama-image: image,
+    panorama-mode: PanoramaMode,
+    image-width: int,
+    image-height: int,
+    image-loading: bool,
+    viewport-message: string,
+    video-active: bool,
+    has-transparency: bool,
+    checkerboard-image: image,
+    checker-cell: length,
+    fit-mode: bool,
+    zoom-percent: float,
+    vp-x: length,
+    vp-y: length,
+    rotation: float,
+    flip-h: bool,
+    flip-v: bool,
+    hover-info-text: string,
+    histogram-visible: bool,
+    histogram-path-r: string,
+    histogram-path-g: string,
+    histogram-path-b: string,
+    histogram-path-k: string,
+    histogram-label-r-text: string,
+    histogram-label-g-text: string,
+    histogram-label-b-text: string,
+    histogram-label-k-text: string,
+    histogram-marker-visible: bool,
+    histogram-marker-x: float,
+    histogram-marker-y: float,
+    vectorscope-visible: bool,
+    vectorscope-plot: image,
+    vectorscope-marker-visible: bool,
+    vectorscope-marker-x: float,
+    vectorscope-marker-y: float,
+    channel-mode: ChannelMode,
+    heatmap-enabled: bool,
+}
+
+component PixelGrid inherits Rectangle {
+    in property <length> cell: 1px;
+    in property <length> pan-x: 0px;
+    in property <length> pan-y: 0px;
+    in property <length> wrap-w: 0px;
+    in property <length> wrap-h: 0px;
+    in property <length> view-w: 0px;
+    in property <length> view-h: 0px;
+    in property <bool> transposed: false;
+    clip: true;
+
+    property <length> offset-x: (root.wrap-w - root.width) / 2;
+    property <length> offset-y: (root.wrap-h - root.height) / 2;
+    property <length> reach-x: root.transposed ? root.view-w + root.view-h : root.view-w;
+    property <length> reach-y: root.transposed ? root.view-w + root.view-h : root.view-h;
+    property <length> vis-left: root.pan-x - root.offset-x;
+    property <length> vis-top: root.pan-y - root.offset-y;
+    property <int> col-first: max(0, floor(root.vis-left / root.cell) - 1);
+    property <int> col-last: min(ceil(root.width / root.cell), floor((root.vis-left + root.reach-x) / root.cell) + 2);
+    property <int> row-first: max(0, floor(root.vis-top / root.cell) - 1);
+    property <int> row-last: min(ceil(root.height / root.cell), floor((root.vis-top + root.reach-y) / root.cell) + 2);
+
+    for i in max(0, root.col-last - root.col-first): Rectangle {
+        x: (root.col-first + i) * root.cell;
+        y: 0;
+        width: 1px;
+        height: 100%;
+        background: #8080808a;
+    }
+
+    for j in max(0, root.row-last - root.row-first): Rectangle {
+        x: 0;
+        y: (root.row-first + j) * root.cell;
+        width: 100%;
+        height: 1px;
+        background: #8080808a;
+    }
+}
+
+export component ViewportPane inherits Rectangle {
+    in property <PaneState> pane;
+    in property <int> pane-count: 1;
+    in property <bool> can-split: true;
+    in property <bool> show-tabs: true;
+    in property <bool> chrome-hidden: false;
+    in property <BgColorMode> bg-color-mode: BgColorMode.black;
+    in property <InterpolationMode> interpolation-mode: InterpolationMode.regular;
+    in property <bool> tile-image: false;
+    in property <bool> show-hover-info: false;
+    in-out property <bool> mark-current-color: false;
+
+    pure callback make-tab-drag-data(int, int) -> data-transfer;
+    callback can-drop-tab(data-transfer) -> bool;
+    callback can-drop-viewport(data-transfer) -> int; // 0=none, 1=external, 2=tab
+    callback tab-dropped(int /* pane_id */, int /* index */, data-transfer);
+    callback viewport-dropped(int /* pane_id */, int /* zone: -1 left, 0 center, 1 right */, data-transfer);
+
+    callback pane-focused(int);
+    callback tab-clicked(int /* pane_id */, int /* tab_idx */);
+    callback tab-closed(int /* pane_id */, int /* tab_idx */);
+    callback new-tab-clicked(int /* pane_id */);
+    callback split-clicked(int /* pane_id */);
+    callback close-split-clicked(int /* pane_id */);
+
+    callback view-changed(int /* pane_id */, bool /* fit */, float /* zoom */, float /* vp_x */, float /* vp_y */);
+    callback panorama-dragged(int /* pane_id */, float /* dx_px */, float /* dy_px */);
+    callback panorama-zoomed(int /* pane_id */, float /* factor */);
+    callback viewport-resized(int /* pane_id */, float /* w */, float /* h */);
+    callback hover-info-changed(int /* pane_id */, bool /* inside */, int /* x */, int /* y */);
+    callback status-cursor-changed(int /* pane_id */, bool /* inside */, int /* x */, int /* y */);
+    callback mark-current-color-changed(bool);
+
+    property <bool> is-panorama: root.pane.panorama-mode != PanoramaMode.disabled;
+    property <int> drop-kind: 0;   // 0=none, 1=external, 2=tab
+    property <int> drop-zone: 0;   // -1=left split, 0=center, 1=right split
+
+    property <float> pinch-start-zoom: 100;
+    property <length> pinch-start-vx: 0px;
+    property <length> pinch-start-vy: 0px;
+    property <length> pinch-start-cx: 0px;
+    property <length> pinch-start-cy: 0px;
+
+    property <float> effective-zoom-val: root.pane.fit-mode
+        ? (root.pane.image-width > 0 && root.pane.image-height > 0
+            ? min(viewport.width / (root.pane.image-width * 1px), viewport.height / (root.pane.image-height * 1px)) * 100
+            : 100)
+        : root.pane.zoom-percent;
+
+    property <length> effective-pan-x-val: root.pane.fit-mode
+        ? (root.pane.image-width * 1px * root.effective-zoom-val / 100 - viewport.width) / 2
+        : root.pane.vp-x;
+
+    property <length> effective-pan-y-val: root.pane.fit-mode
+        ? (root.pane.image-height * 1px * root.effective-zoom-val / 100 - viewport.height) / 2
+        : root.pane.vp-y;
+
+    function zoom-at(factor: float, cx: length, cy: length) {
+        let old-zoom = root.effective-zoom-val;
+        let new-zoom = min(5000.0, max(1.0, old-zoom * factor));
+        let k = new-zoom / max(old-zoom, 0.001);
+        let vx = root.effective-pan-x-val;
+        let vy = root.effective-pan-y-val;
+        let nx = (vx + cx) * k - cx;
+        let ny = (vy + cy) * k - cy;
+        root.view-changed(root.pane.id, false, new-zoom, nx / 1px, ny / 1px);
+    }
+
+    // ---- Status bar and hover coordinate mapping ----
+    property <angle> m-angle: -root.pane.rotation * 1deg;
+    property <float> h-scale: root.pane.fit-mode
+        ? min(viewport.width / max(root.pane.image-width * 1px, 1px),
+              viewport.height / max(root.pane.image-height * 1px, 1px))
+        : root.pane.zoom-percent / 100;
+    property <length> h-wrap-w: root.pane.fit-mode ? viewport.width : root.pane.image-width * 1px * root.h-scale;
+    property <length> h-wrap-h: root.pane.fit-mode ? viewport.height : root.pane.image-height * 1px * root.h-scale;
+    property <length> h-off-x: (root.h-wrap-w - root.pane.image-width * 1px * root.h-scale) / 2;
+    property <length> h-off-y: (root.h-wrap-h - root.pane.image-height * 1px * root.h-scale) / 2;
+    property <length> h-dx: (touch.has-hover ? touch.mouse-x + (root.pane.fit-mode ? 0px : root.pane.vp-x) : 0px) - root.h-wrap-w / 2;
+    property <length> h-dy: (touch.has-hover ? touch.mouse-y + (root.pane.fit-mode ? 0px : root.pane.vp-y) : 0px) - root.h-wrap-h / 2;
+    property <length> h-ux: root.h-dx * cos(root.m-angle) - root.h-dy * sin(root.m-angle);
+    property <length> h-uy: root.h-dx * sin(root.m-angle) + root.h-dy * cos(root.m-angle);
+    property <float> h-pixel-x: root.h-scale > 0 ? ((root.pane.flip-h ? -root.h-ux : root.h-ux) + root.h-wrap-w / 2 - root.h-off-x) / (1px * root.h-scale) : -1;
+    property <float> h-pixel-y: root.h-scale > 0 ? ((root.pane.flip-v ? -root.h-uy : root.h-uy) + root.h-wrap-h / 2 - root.h-off-y) / (1px * root.h-scale) : -1;
+    property <bool> h-in-image: !root.is-panorama && touch.has-hover
+        && root.pane.image-width > 0 && root.pane.image-height > 0
+        && (root.tile-image
+            ? !root.pane.fit-mode
+            : (root.h-pixel-x >= 0 && root.h-pixel-x < root.pane.image-width
+               && root.h-pixel-y >= 0 && root.h-pixel-y < root.pane.image-height));
+    property <int> h-img-x: root.tile-image
+        ? mod(mod(floor(root.h-pixel-x), max(1, root.pane.image-width)) + root.pane.image-width, max(1, root.pane.image-width))
+        : max(0, min(root.pane.image-width - 1, floor(root.h-pixel-x)));
+    property <int> h-img-y: root.tile-image
+        ? mod(mod(floor(root.h-pixel-y), max(1, root.pane.image-height)) + root.pane.image-height, max(1, root.pane.image-height))
+        : max(0, min(root.pane.image-height - 1, floor(root.h-pixel-y)));
+
+    property <bool> scope-color-marker-active: root.mark-current-color
+        && ((root.pane.channel-mode == ChannelMode.histogram && root.pane.histogram-visible)
+            || (root.pane.channel-mode == ChannelMode.vectorscope && root.pane.vectorscope-visible));
+    property <bool> hover-tracking-active: root.show-hover-info || root.scope-color-marker-active;
+    property <string> hover-key: root.hover-tracking-active && root.h-in-image
+        ? root.h-img-x + "," + root.h-img-y
+        : "";
+
+    changed hover-key => {
+        root.hover-info-changed(root.pane.id, root.hover-tracking-active && root.h-in-image, root.h-img-x, root.h-img-y);
+    }
+
+    property <bool> status-in-image: !root.is-panorama && touch.has-hover && !root.pane.fit-mode && root.h-in-image;
+    property <string> status-cursor-key: root.pane.focused && root.status-in-image
+        ? root.h-img-x + "," + root.h-img-y
+        : "";
+
+    changed status-cursor-key => {
+        if (root.pane.focused) {
+            root.status-cursor-changed(root.pane.id, root.status-in-image, root.h-img-x, root.h-img-y);
+        }
+    }
+
+    property <length> vp-w-track: viewport.width;
+    property <length> vp-h-track: viewport.height;
+    changed vp-w-track => { root.viewport-resized(root.pane.id, viewport.width / 1px, viewport.height / 1px); }
+    changed vp-h-track => { root.viewport-resized(root.pane.id, viewport.width / 1px, viewport.height / 1px); }
+
+    clip: true;
+
+    VerticalLayout {
+        if !root.chrome-hidden: TabBar {
+            pane-id: root.pane.id;
+            tabs: root.pane.tabs;
+            show-tabs: root.show-tabs;
+            focused: root.pane.focused;
+            pane-count: root.pane-count;
+            can-split: root.can-split;
+            make-tab-drag-data(pid, tid) => { root.make-tab-drag-data(pid, tid) }
+            can-drop-tab(d) => { root.can-drop-tab(d) }
+            tab-dropped(pid, idx, d) => { root.tab-dropped(pid, idx, d); }
+            tab-clicked(i) => { root.tab-clicked(root.pane.id, i); }
+            tab-closed(i) => { root.tab-closed(root.pane.id, i); }
+            new-tab-clicked => { root.new-tab-clicked(root.pane.id); }
+            split-clicked => { root.split-clicked(root.pane.id); }
+            close-split-clicked => { root.close-split-clicked(root.pane.id); }
+        }
+
+        viewport := Rectangle {
+            vertical-stretch: 1;
+            background: root.bg-color-mode == BgColorMode.black ? #000000
+                : root.bg-color-mode == BgColorMode.white ? #ffffff
+                : Palette.bg-viewport;
+            clip: true;
+
+            drop := DropArea {
+                can-drop(e) => {
+                    let kind = root.can-drop-viewport(e.data);
+                    root.drop-kind = kind;
+                    if (kind == 0) {
+                        root.drop-zone = 0;
+                        return DragAction.none;
+                    }
+                    if (kind == 2 && root.can-split && viewport.width > 120px) {
+                        if (e.position.x < viewport.width * 0.25) {
+                            root.drop-zone = -1;
+                        } else if (e.position.x > viewport.width * 0.75) {
+                            root.drop-zone = 1;
+                        } else {
+                            root.drop-zone = 0;
+                        }
+                        return DragAction.move;
+                    }
+                    root.drop-zone = 0;
+                    return kind == 2 ? DragAction.move : DragAction.copy;
+                }
+                dropped(e) => {
+                    let kind = root.can-drop-viewport(e.data);
+                    let zone = root.drop-zone;
+                    root.drop-kind = 0;
+                    root.drop-zone = 0;
+                    if (kind == 0) {
+                        return DragAction.none;
+                    }
+                    root.viewport-dropped(root.pane.id, kind == 2 ? zone : 0, e.data);
+                    return kind == 2 ? DragAction.move : DragAction.copy;
+                }
+
+                // ---- 3D Panorama / Globe view ----
+                if root.is-panorama && !root.pane.image-loading: Image {
+                    source: root.pane.panorama-image;
+                    width: 100%;
+                    height: 100%;
+                    image-fit: ImageFit.fill;
+                }
+
+                // ---- 2D Image shadow (only when edges are near viewport) ----
+                if !root.is-panorama && !root.pane.fit-mode && !root.pane.image-loading && !root.tile-image
+                    && max(root.pane.image-width, root.pane.image-height) * 1px * root.pane.zoom-percent / 100
+                    <= 3 * max(viewport.width, viewport.height): Rectangle {
+                    x: -root.pane.vp-x;
+                    y: -root.pane.vp-y;
+                    width: root.pane.image-width * 1px * root.pane.zoom-percent / 100;
+                    height: root.pane.image-height * 1px * root.pane.zoom-percent / 100;
+                    transform-rotation: root.pane.rotation * 1deg;
+                    transform-origin: { x: self.width / 2, y: self.height / 2 };
+                    transform-scale-x: root.pane.flip-h ? -100% : 100%;
+                    transform-scale-y: root.pane.flip-v ? -100% : 100%;
+                    Rectangle {
+                        background: Palette.bg-viewport;
+                        drop-shadow-blur: 6px;
+                        drop-shadow-color: #0000002A;
+                        drop-shadow-offset-y: 2px;
+                    }
+                }
+
+                // ---- 2D Image wrapper ----
+                img-wrapper := Rectangle {
+                    visible: !root.is-panorama;
+                    x: -root.pane.vp-x;
+                    y: -root.pane.vp-y;
+                    width: root.pane.fit-mode ? parent.width : root.pane.image-width * 1px * root.pane.zoom-percent / 100;
+                    height: root.pane.fit-mode ? parent.height : root.pane.image-height * 1px * root.pane.zoom-percent / 100;
+                    transform-rotation: root.pane.rotation * 1deg;
+                    transform-origin: { x: self.width / 2, y: self.height / 2 };
+                    transform-scale-x: root.pane.flip-h ? -100% : 100%;
+                    transform-scale-y: root.pane.flip-v ? -100% : 100%;
+                    clip: true;
+
+                    property <float> img-scale: (root.pane.image-width <= 0 || root.pane.image-height <= 0) ? 0
+                        : min(self.width / max(root.pane.image-width * 1px, 1px),
+                              self.height / max(root.pane.image-height * 1px, 1px));
+                    property <length> img-w: root.pane.image-width * 1px * self.img-scale;
+                    property <length> img-h: root.pane.image-height * 1px * self.img-scale;
+                    property <float> dev-scale: self.img-scale * (1px / 1phx);
+                    property <bool> pixelated: root.interpolation-mode != InterpolationMode.regular && self.dev-scale >= 1;
+                    property <bool> pixel-grid: root.interpolation-mode == InterpolationMode.pixel-perfect-grid && self.dev-scale >= 4;
+
+                    if !root.tile-image && !root.pane.image-loading && root.pane.has-transparency
+                        && root.bg-color-mode == BgColorMode.checkerboard: Rectangle {
+                        x: (parent.width - img-wrapper.img-w) / 2;
+                        y: (parent.height - img-wrapper.img-h) / 2;
+                        width: img-wrapper.img-w;
+                        height: img-wrapper.img-h;
+                        clip: true;
+
+                        Image {
+                            source: root.pane.checkerboard-image;
+                            width: root.pane.checkerboard-image.width * root.pane.checker-cell;
+                            height: root.pane.checkerboard-image.height * root.pane.checker-cell;
+                            image-fit: ImageFit.fill;
+                            image-rendering: ImageRendering.pixelated;
+                        }
+                    }
+
+                    if !root.tile-image || root.pane.tiled-image.width <= 0: Image {
+                        visible: !root.pane.image-loading;
+                        source: root.pane.current-image;
+                        width: 100%;
+                        height: 100%;
+                        image-fit: ImageFit.contain;
+                        image-rendering: img-wrapper.pixelated ? ImageRendering.pixelated : ImageRendering.smooth;
+                    }
+
+                    if !root.tile-image && img-wrapper.pixel-grid && !root.pane.image-loading: PixelGrid {
+                        x: (parent.width - img-wrapper.img-w) / 2;
+                        y: (parent.height - img-wrapper.img-h) / 2;
+                        width: img-wrapper.img-w;
+                        height: img-wrapper.img-h;
+                        cell: img-wrapper.img-scale * 1px;
+                        pan-x: root.pane.vp-x;
+                        pan-y: root.pane.vp-y;
+                        wrap-w: img-wrapper.width;
+                        wrap-h: img-wrapper.height;
+                        view-w: viewport.width;
+                        view-h: viewport.height;
+                        transposed: root.pane.rotation == 90 || root.pane.rotation == 270;
+                    }
+                }
+
+                // ---- Tiled checkerboard + tiled image ----
+                if !root.is-panorama && root.tile-image && !root.pane.image-loading
+                    && root.pane.has-transparency && root.bg-color-mode == BgColorMode.checkerboard: Image {
+                    source: root.pane.checkerboard-image;
+                    width: root.pane.checkerboard-image.width * root.pane.checker-cell;
+                    height: root.pane.checkerboard-image.height * root.pane.checker-cell;
+                    image-fit: ImageFit.fill;
+                    image-rendering: ImageRendering.pixelated;
+                }
+
+                if !root.is-panorama && root.tile-image && !root.pane.image-loading: Image {
+                    source: root.pane.tiled-image;
+                    width: 100%;
+                    height: 100%;
+                    image-fit: ImageFit.fill;
+                }
+
+                // ---- Pan / Zoom / 3D Orbit gesture surface ----
+                pinch := ScaleRotateGestureHandler {
+                    enabled: !root.is-panorama && root.pane.image-width > 0 && root.pane.image-height > 0;
+                    started => {
+                        root.pane-focused(root.pane.id);
+                        root.pinch-start-zoom = root.effective-zoom-val;
+                        root.pinch-start-vx = root.effective-pan-x-val;
+                        root.pinch-start-vy = root.effective-pan-y-val;
+                        root.pinch-start-cx = self.center.x;
+                        root.pinch-start-cy = self.center.y;
+                    }
+                    updated => {
+                        let new-zoom = min(5000.0, max(1.0, root.pinch-start-zoom * self.scale));
+                        let k = new-zoom / max(root.pinch-start-zoom, 0.001);
+                        let nx = (root.pinch-start-vx + root.pinch-start-cx) * k - self.center.x;
+                        let ny = (root.pinch-start-vy + root.pinch-start-cy) * k - self.center.y;
+                        root.view-changed(root.pane.id, false, new-zoom, nx / 1px, ny / 1px);
+                    }
+
+                    touch := TouchArea {
+                        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+                        property <length> drag-start-x: 0px;
+                        property <length> drag-start-y: 0px;
+                        property <length> vp-start-x: 0px;
+                        property <length> vp-start-y: 0px;
+                        property <length> last-x: 0px;
+                        property <length> last-y: 0px;
+
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.down) {
+                                root.pane-focused(root.pane.id);
+                                self.drag-start-x = self.mouse-x;
+                                self.drag-start-y = self.mouse-y;
+                                self.vp-start-x = root.pane.vp-x;
+                                self.vp-start-y = root.pane.vp-y;
+                                self.last-x = self.mouse-x;
+                                self.last-y = self.mouse-y;
+                            } else if (e.kind == PointerEventKind.move && self.pressed && !pinch.active) {
+                                if (root.is-panorama) {
+                                    let dx = (self.mouse-x - self.last-x) / 1px;
+                                    let dy = (self.mouse-y - self.last-y) / 1px;
+                                    self.last-x = self.mouse-x;
+                                    self.last-y = self.mouse-y;
+                                    if (dx != 0 || dy != 0) {
+                                        root.panorama-dragged(root.pane.id, dx, dy);
+                                    }
+                                } else if (!root.pane.fit-mode) {
+                                    let nx = self.vp-start-x - (self.mouse-x - self.drag-start-x);
+                                    let ny = self.vp-start-y - (self.mouse-y - self.drag-start-y);
+                                    root.view-changed(root.pane.id, false, root.pane.zoom-percent, nx / 1px, ny / 1px);
+                                }
+                            }
+                        }
+
+                        scroll-event(e) => {
+                            if (e.delta-y == 0) { return reject; }
+                            if (root.pane.image-width == 0 || root.pane.image-height == 0) { return reject; }
+                            root.pane-focused(root.pane.id);
+                            if (root.is-panorama) {
+                                root.panorama-zoomed(root.pane.id, e.delta-y > 0 ? 1.12 : (1.0 / 1.12));
+                                return accept;
+                            }
+                            root.zoom-at(e.delta-y > 0 ? 1.1 : (1.0 / 1.1), self.mouse-x, self.mouse-y);
+                            return accept;
+                        }
+                    }
+                }
+
+                // ---- Drop zone preview overlay ----
+                if drop.has-drag && root.drop-kind != 0: Rectangle {
+                    x: root.drop-zone == 1 ? parent.width / 2 : 0px;
+                    y: 0px;
+                    width: root.drop-zone == 0 ? parent.width : parent.width / 2;
+                    height: parent.height;
+                    background: Palette.accent.transparentize(0.80);
+                    border-width: 2px;
+                    border-color: Palette.accent;
+                }
+            }
+
+            if !root.chrome-hidden: ViewportLegend {
+                visible: root.pane.heatmap-enabled;
+                x: Metrics.spacing-md;
+                y: parent.height - self.height - Metrics.spacing-md;
+            }
+
+            if !root.chrome-hidden && root.show-hover-info && root.pane.hover-info-text != "": Rectangle {
+                x: 0px;
+                y: 0px;
+                width: hover-text.preferred-width + 12px;
+                height: hover-text.preferred-height + 6px;
+                background: #000000a8;
+                hover-text := Text {
+                    x: 6px;
+                    y: 3px;
+                    text: root.pane.hover-info-text;
+                    color: #ffffff;
+                    font-family: "IBM Plex Mono";
+                    font-size: Metrics.font-size-sm;
+                }
+            }
+
+            if !root.chrome-hidden: HistogramOverlay {
+                active: root.pane.channel-mode == ChannelMode.histogram && root.pane.histogram-visible;
+                x: Metrics.spacing-md;
+                y: Metrics.spacing-md + (root.show-hover-info ? 24px : 0px);
+                path-r: root.pane.histogram-path-r;
+                path-g: root.pane.histogram-path-g;
+                path-b: root.pane.histogram-path-b;
+                path-k: root.pane.histogram-path-k;
+                label-r-text: root.pane.histogram-label-r-text;
+                label-g-text: root.pane.histogram-label-g-text;
+                label-b-text: root.pane.histogram-label-b-text;
+                label-k-text: root.pane.histogram-label-k-text;
+                mark-current-color <=> root.mark-current-color;
+                marker-visible: root.pane.histogram-marker-visible;
+                marker-x: root.pane.histogram-marker-x;
+                marker-y: root.pane.histogram-marker-y;
+                mark-current-color-changed(c) => { root.mark-current-color-changed(c); }
+            }
+
+            if !root.chrome-hidden: VectorscopeOverlay {
+                active: root.pane.channel-mode == ChannelMode.vectorscope && root.pane.vectorscope-visible;
+                x: Metrics.spacing-md;
+                y: Metrics.spacing-md + (root.show-hover-info ? 24px : 0px);
+                plot: root.pane.vectorscope-plot;
+                mark-current-color <=> root.mark-current-color;
+                marker-visible: root.pane.vectorscope-marker-visible;
+                marker-x: root.pane.vectorscope-marker-x;
+                marker-y: root.pane.vectorscope-marker-y;
+                mark-current-color-changed(c) => { root.mark-current-color-changed(c); }
+            }
+
+            if !root.chrome-hidden && (root.pane.image-loading || root.pane.viewport-message != ""): Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: msg-text.preferred-width;
+                height: msg-text.preferred-height;
+                msg-text := Text {
+                    text: root.pane.image-loading ? @tr("Loading image...") : root.pane.viewport-message;
+                    color: Palette.fg-muted;
+                    font-size: Metrics.font-size-md;
+                }
+            }
+        }
+    }
+}

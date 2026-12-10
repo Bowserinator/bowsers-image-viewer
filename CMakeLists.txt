@@ -52,8 +52,9 @@ set(SLINT_FEATURE_RENDERER_SKIA OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
     Slint
     GIT_REPOSITORY https://github.com/slint-ui/slint.git
-    GIT_TAG        v1.18.1
+    GIT_TAG        v1.19.1
     SOURCE_SUBDIR  api/cpp
+    FIND_PACKAGE_ARGS 1.19.1
 )
 
 FetchContent_MakeAvailable(Slint)
@@ -181,6 +182,8 @@ add_executable(bowsers_image_viewer
     src/main.cpp
     src/ui/app.cpp
     src/ui/toast.cpp
+    src/ui/window_state.cpp
+    src/ui/clipboard_copy.cpp
     src/image/rating.cpp
     src/ui/folder_model.cpp
     src/ui/image_loader.cpp
@@ -188,6 +191,7 @@ add_executable(bowsers_image_viewer
     src/ui/gl_program.cpp
     src/ui/gpu_filters.cpp
     src/ui/gpu_image.cpp
+    src/ui/gpu_panorama.cpp
     src/ui/gpu_scopes.cpp
     src/ui/video_controller.cpp   # compiles to a no-op stub when BIV_ENABLE_VIDEO=OFF
     src/platform/windows_file_association.cpp
@@ -200,9 +204,16 @@ add_executable(bowsers_image_viewer
     src/image/thumbnail.cpp
     src/image/box_downscaler.cpp
     src/image/resize.cpp
+    src/image/image_formats/clip_decoder.cpp
+    src/image/image_formats/kra_decoder.cpp
+    src/image/image_formats/format_registry.cpp
     third_party/stb/stb_image_resize2.h
     src/filesystem/directory_model.cpp
+    src/filesystem/recursive_scanner.cpp
     src/filesystem/archive_source.cpp
+    src/net/http_client.cpp
+    src/net/tile_cache.cpp
+    src/util/app_config.cpp
     src/util/store_sqlite.cpp
 )
 
@@ -211,10 +222,12 @@ if (MINGW)
 endif()
 
 set_property(TARGET bowsers_image_viewer PROPERTY SLINT_EMBED_RESOURCES embed-files)
-set_property(TARGET bowsers_image_viewer PROPERTY SLINT_BUNDLE_TRANSLATIONS "${CMAKE_CURRENT_SOURCE_DIR}/translations")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/translations")
+    set_property(TARGET bowsers_image_viewer PROPERTY SLINT_BUNDLE_TRANSLATIONS "${CMAKE_CURRENT_SOURCE_DIR}/translations")
+endif()
 set_property(TARGET bowsers_image_viewer PROPERTY SLINT_NO_DEFAULT_TRANSLATION_CONTEXT ON)
 
-slint_target_sources(bowsers_image_viewer ui/app.slint)
+slint_target_sources(bowsers_image_viewer ui/app.slint EDITION 1.19)
 
 target_compile_features(bowsers_image_viewer PRIVATE cxx_std_23)
 
@@ -242,7 +255,7 @@ if(WIN32)
     # per-folder sort with. advapi32: the registry calls both of those use;
     # normally pulled in by default anyway, but linked explicitly since we
     # now depend on it directly rather than just transitively.
-    target_link_libraries(bowsers_image_viewer PRIVATE shell32 advapi32)
+    target_link_libraries(bowsers_image_viewer PRIVATE shell32 advapi32 winhttp)
 
     # GUI subsystem: no terminal window on launch. MinGW gets -mwindows (its CRT
     # still calls main()); MSVC needs the entry point pointed at main() explicitly.
@@ -256,7 +269,19 @@ if(WIN32)
         endif()
     endif()
 endif()
-target_link_libraries(bowsers_image_viewer PRIVATE Exiv2::exiv2lib)
+if(NOT WIN32)
+    find_package(CURL)
+    if(CURL_FOUND)
+        target_compile_definitions(bowsers_image_viewer PRIVATE BIV_ENABLE_CURL=1)
+        target_link_libraries(bowsers_image_viewer PRIVATE CURL::libcurl)
+    endif()
+endif()
+
+if(TARGET Exiv2::exiv2lib)
+    target_link_libraries(bowsers_image_viewer PRIVATE Exiv2::exiv2lib)
+else()
+    target_link_libraries(bowsers_image_viewer PRIVATE exiv2lib)
+endif()
 
 if(BIV_ENABLE_ARCHIVES)
     target_compile_definitions(bowsers_image_viewer PRIVATE BIV_ENABLE_ARCHIVES=1)
@@ -286,19 +311,19 @@ if(BIV_ENABLE_JXL)
 endif()
 
 if(BIV_ENABLE_JPEG)
-    target_sources(bowsers_image_viewer PRIVATE src/image/jpeg_scaled.cpp)
+    target_sources(bowsers_image_viewer PRIVATE src/image/image_formats/jpeg_scaled.cpp)
     target_compile_definitions(bowsers_image_viewer PRIVATE BIV_ENABLE_JPEG=1)
     target_link_libraries(bowsers_image_viewer PRIVATE JPEG::JPEG)
 endif()
 
 if(BIV_ENABLE_PNG)
-    target_sources(bowsers_image_viewer PRIVATE src/image/png_scaled.cpp)
+    target_sources(bowsers_image_viewer PRIVATE src/image/image_formats/png_scaled.cpp)
     target_compile_definitions(bowsers_image_viewer PRIVATE BIV_ENABLE_PNG=1)
     target_link_libraries(bowsers_image_viewer PRIVATE PNG::PNG)
 endif()
 
 if(BIV_ENABLE_SVG)
-    target_sources(bowsers_image_viewer PRIVATE src/image/svg_scaled.cpp)
+    target_sources(bowsers_image_viewer PRIVATE src/image/image_formats/svg_scaled.cpp)
     target_compile_definitions(bowsers_image_viewer PRIVATE BIV_ENABLE_SVG=1)
     target_link_libraries(bowsers_image_viewer PRIVATE lunasvg)
 endif()

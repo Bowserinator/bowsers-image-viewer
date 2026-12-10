@@ -75,9 +75,6 @@ export component Thumbstrip inherits Rectangle {
     }
 
     TouchArea {
-        width: 100%;
-        height: 100%;
-
         scroll-event(e) => {
             if root.entries.length == 0 { return reject; }
             // viewport-x is <= 0 (0 = start, -max-off = end).

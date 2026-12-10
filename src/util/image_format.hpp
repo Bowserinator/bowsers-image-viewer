@@ -19,6 +19,8 @@ enum class ImageFormat {
     Avif,          // any ISO-BMFF "ftyp" file (avif/avis/mif1/...)
     Svg,
     Jxl,  // JPEG XL: raw codestream or ISOBMFF container
+    Clip,
+    Krita,
 };
 
 inline bool sniff_looks_like_svg(std::span<const std::byte> head) {
@@ -86,6 +88,13 @@ inline ImageFormat sniff_image_format(std::span<const std::byte> head) {
         return ImageFormat::Jxl;
     if (head.size() >= 12 && at(4, "ftyp"))
         return ImageFormat::Avif;
+    if (at(0, "CSFCHUNK"))
+        return ImageFormat::Clip;
+    if (at(0, std::string_view("PK\x03\x04", 4))) {
+        std::string_view text(reinterpret_cast<const char*>(head.data()), head.size());
+        if (text.find("application/x-krita") != std::string_view::npos)
+            return ImageFormat::Krita;
+    }
     if (sniff_looks_like_svg(head))
         return ImageFormat::Svg;
     return ImageFormat::Unknown;

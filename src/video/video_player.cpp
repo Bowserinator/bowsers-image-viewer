@@ -239,6 +239,7 @@ struct VideoPlayer::Impl {
     }
 
     ~Impl() {
+        closing.store(true);
         worker.request_stop();
         room_cv.notify_all();
         if (worker.joinable())
@@ -637,18 +638,26 @@ struct VideoPlayer::Impl {
         }
     }
 
+    // Lets FFmpeg's blocking calls return early once the player is being destroyed.
+    static int interrupt_requested(void* self) { return static_cast<Impl*>(self)->closing.load() ? 1 : 0; }
+
     bool open_input() {
         init_ffmpeg_logging();
-        AVFormatContext* raw = nullptr;
-        int rc               = avformat_open_input(&raw, path_to_utf8(path).c_str(), nullptr, nullptr);
+        AVFormatContext* raw = avformat_alloc_context();
+        if (!raw)
+            return false;
+        raw->interrupt_callback = {&Impl::interrupt_requested, this};
+        int rc                  = avformat_open_input(&raw, path_to_utf8(path).c_str(), nullptr, nullptr);
         if (rc < 0) {
-            butil::log.error("Cannot open '{}': {}", path_to_utf8(path), av_err(rc));
+            if (!closing.load())
+                butil::log.error("Cannot open '{}': {}", path_to_utf8(path), av_err(rc));
             return false;
         }
         fmt.reset(raw);
         rc = avformat_find_stream_info(fmt.get(), nullptr);
         if (rc < 0) {
-            butil::log.error("No stream info for '{}': {}", path_to_utf8(path), av_err(rc));
+            if (!closing.load())
+                butil::log.error("No stream info for '{}': {}", path_to_utf8(path), av_err(rc));
             return false;
         }
 
@@ -1071,6 +1080,7 @@ struct VideoPlayer::Impl {
     Options opt;
 
     std::atomic<Phase> phase{Phase::Opening};
+    std::atomic<bool> closing{false};
     mutable std::mutex info_mu;
     std::optional<StreamInfo> info;
     StreamInfo info_local;  // decode thread

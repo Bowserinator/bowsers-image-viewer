@@ -1,18 +1,22 @@
 // metadata_page.slint
 import { ScrollView } from "../../widgets/scroll.slint";
+import { Spinner } from "../../widgets/spinner.slint";
 import { Palette, Metrics } from "../../theme.slint";
 import { Icons } from "../../icons.slint";
 
 export struct MetaItem {
-    // 1 = text row, 2 = star rating row
+    // 1 = text row, 2 = star rating row, 3 = clickable link row
     kind: int,
     label: string,
     value: string,
     stars: int,
+    // Truncate the value with an ellipsis instead of wrapping it.
+    elide: bool,
 }
 
 export struct MetaSection {
     title: string,
+    is-location: bool,
     rows: [MetaItem],
 }
 
@@ -33,27 +37,133 @@ component MetaHeader inherits Rectangle {
     }
 }
 
+component MetaLinkText inherits Rectangle {
+    in property <string> value;
+    in property <length> font-size: Metrics.font-size-sm;
+    callback clicked();
+
+    height: Metrics.metadata-row-height;
+    clip: true;
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    lbl := Text {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        max-width: parent.width;
+        text: root.value;
+        color: touch.has-hover ? Palette.link-hover : Palette.link;
+        font-size: root.font-size;
+        overflow: elide;
+    }
+
+    Rectangle {
+        x: 0px;
+        y: lbl.y + lbl.height - 1px;
+        width: min(lbl.preferred-width, parent.width);
+        height: 1px;
+        background: touch.has-hover ? Palette.link-hover : Palette.link;
+    }
+}
+
+component MetaRow inherits Rectangle {
+    in property <MetaItem> item;
+    in property <length> label-width;
+
+    callback link-clicked(string);
+
+    property <length> pad-left: Metrics.spacing-md;
+    property <length> pad-right: Metrics.spacing-md;
+    property <length> gap: 10px;
+    property <length> value-x: root.pad-left + root.label-width + root.gap;
+    property <length> value-width: max(0px, root.width - root.value-x - root.pad-right);
+    // Wrapping rows grow to fit their wrapped value; elided/fixed rows stay one
+    // line tall. Deriving the height from preferred-height keeps the scroll
+    // extent in sync when the sidebar (and thus the text width) changes.
+    property <bool> wrapping: root.item.kind == 1 && !root.item.elide;
+
+    height: root.wrapping
+        ? max(Metrics.metadata-row-height, max(label.preferred-height, value-text.preferred-height))
+        : max(Metrics.metadata-row-height, label.preferred-height);
+
+    label := Text {
+        x: root.pad-left;
+        y: 0px;
+        width: root.label-width;
+        height: self.preferred-height;
+        text: root.item.label;
+        color: Palette.fg-muted;
+        font-size: Metrics.font-size-sm;
+        horizontal-alignment: left;
+        wrap: word-wrap;
+    }
+
+    value-text := Text {
+        visible: root.item.kind == 1;
+        x: root.value-x;
+        y: 0px;
+        width: root.value-width;
+        height: root.item.elide ? Metrics.metadata-row-height : self.preferred-height;
+        text: root.item.value;
+        color: Palette.fg-primary;
+        font-size: Metrics.font-size-sm;
+        horizontal-alignment: left;
+        wrap: root.item.elide ? TextWrap.no-wrap : TextWrap.char-wrap;
+        overflow: root.item.elide ? elide : clip;
+    }
+
+    if root.item.kind == 2 : HorizontalLayout {
+        x: root.value-x;
+        y: 0px;
+        width: root.value-width;
+        height: Metrics.metadata-row-height;
+        alignment: start;
+        for s in 5 : Rectangle {
+            width: Metrics.font-size-sm + 3px;
+            Image {
+                source: s < root.item.stars ? Icons.star-filled : Icons.star;
+                width: Metrics.font-size-sm + 1px;
+                height: Metrics.font-size-sm + 1px;
+                y: (Metrics.metadata-row-height - self.height) / 2;
+                colorize: Palette.fg-primary;
+            }
+        }
+    }
+    if root.item.kind == 3 : MetaLinkText {
+        x: root.value-x;
+        y: 0px;
+        width: root.value-width;
+        height: Metrics.metadata-row-height;
+        value: root.item.value;
+        clicked => { root.link-clicked(root.item.value); }
+    }
+}
+
 export component MetadataPage inherits Rectangle {
     in property <[MetaSection]> sections: [];
-    // Video stream details arrive after the rest of the metadata.
     in property <string> encoding: "";
+    in property <bool> map-visible: false;
+    in property <bool> map-loading: false;
+    in property <image> map-image;
+    in property <string> map-error: "";
+
+    callback link-clicked(string);
+    callback attribution-clicked();
 
     property <length> label-max-width: self.width * 0.3;
     property <length> shared-label-width: min(all-labels.preferred-width, root.label-max-width);
 
-    // Measure every section's labels together so all sections share one column width.
     Rectangle {
         width: 0px;
         height: 0px;
         clip: true;
         opacity: 0;
-
         all-labels := VerticalLayout {
             alignment: start;
-            spacing: 0;
-
             for section in root.sections : VerticalLayout {
-                spacing: 0;
                 for item in section.rows : Text {
                     text: item.label;
                     font-size: Metrics.font-size-sm;
@@ -66,110 +176,73 @@ export component MetadataPage inherits Rectangle {
         }
     }
 
-    ScrollView {
+    sv := ScrollView {
         width: 100%;
         height: parent.height;
-
         VerticalLayout {
+            width: sv.visible-width;
             alignment: start;
-            spacing: 0;
-
             for section[i] in root.sections : VerticalLayout {
                 alignment: start;
-                spacing: 0;
-
                 if section.title != "" : MetaHeader { text: section.title; }
-
-                FlexboxLayout {
-                    flex-direction: row;
-                    flex-wrap: no-wrap;
-                    alignment: stretch;
-                    spacing: 10px;
+                for item in section.rows : MetaRow {
+                    item: item;
+                    label-width: root.shared-label-width;
+                    link-clicked(value) => { root.link-clicked(value); }
+                }
+                if i == 0 && root.encoding != "" : MetaRow {
+                    item: { kind: 1, label: @tr("Encoding"), value: root.encoding, stars: 0, elide: false };
+                    label-width: root.shared-label-width;
+                }
+                if section.is-location && root.map-visible : VerticalLayout {
                     padding-left: Metrics.spacing-md;
                     padding-right: Metrics.spacing-md;
+                    padding-top: Metrics.spacing-sm;
+                    padding-bottom: Metrics.spacing-xs;
 
-                    Rectangle {
-                        max-width: root.label-max-width;
-                        min-width: root.shared-label-width;
-                        preferred-width: root.shared-label-width;
-                        preferred-height: labels.preferred-height;
-                        min-height: labels.min-height;
-                        horizontal-stretch: 0;
+                    map-frame := Rectangle {
+                        // Fixed 4:3 aspect ratio so loading never shifts layout.
+                        height: self.width * 0.75;
+                        background: Palette.bg-panel-alt;
+                        border-width: Metrics.border-width;
+                        border-color: Palette.border;
+                        clip: true;
 
-                        labels := VerticalLayout {
-                            width: parent.width;
-                            height: parent.height;
-                            alignment: start;
-                            spacing: 0;
+                        if !root.map-loading && root.map-error == "" : Image {
+                            source: root.map-image;
+                            width: 100%;
+                            height: 100%;
+                            image-fit: cover;
+                        }
 
-                            for item in section.rows : Text {
-                                height: Metrics.metadata-row-height;
-                                text: item.label;
-                                color: Palette.fg-muted;
-                                font-size: Metrics.font-size-sm;
-                                vertical-alignment: center;
-                                horizontal-alignment: left;
-                                overflow: elide;
-                            }
-                            if i == 0 && root.encoding != "" : Text {
-                                height: Metrics.metadata-row-height;
-                                text: @tr("Encoding");
-                                color: Palette.fg-muted;
-                                font-size: Metrics.font-size-sm;
-                                vertical-alignment: center;
-                                horizontal-alignment: left;
-                                overflow: elide;
-                            }
+                        if root.map-loading : Spinner {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+
+                        if !root.map-loading && root.map-error != "" : Text {
+                            x: Metrics.spacing-sm;
+                            y: Metrics.spacing-sm;
+                            width: parent.width - 2 * Metrics.spacing-sm;
+                            height: parent.height - 2 * Metrics.spacing-sm;
+                            text: root.map-error;
+                            color: Palette.fg-muted;
+                            font-size: Metrics.font-size-sm;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            overflow: elide;
                         }
                     }
 
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        alignment: start;
-                        spacing: 0;
-
-                        for item in section.rows : Rectangle {
-                            height: Metrics.metadata-row-height;
-
-                            if item.kind == 1 : Text {
-                                width: parent.width;
-                                height: parent.height;
-                                text: item.value;
-                                color: Palette.fg-primary;
-                                font-size: Metrics.font-size-sm;
-                                vertical-alignment: center;
-                                horizontal-alignment: left;
-                                overflow: elide;
-                            }
-                            if item.kind == 2 : HorizontalLayout {
-                                width: parent.width;
-                                height: parent.height;
-                                alignment: start;
-                                for s in 5 : Rectangle {
-                                    width: Metrics.font-size-sm + 3px;
-                                    Image {
-                                        source: s < item.stars ? Icons.star-filled : Icons.star;
-                                        width: Metrics.font-size-sm + 1px;
-                                        height: Metrics.font-size-sm + 1px;
-                                        y: (parent.height - self.height) / 2;
-                                        colorize: Palette.fg-primary;
-                                    }
-                                }
-                            }
-                        }
-                        if i == 0 && root.encoding != "" : Rectangle {
-                            height: Metrics.metadata-row-height;
-                            Text {
-                                width: parent.width;
-                                height: parent.height;
-                                text: root.encoding;
-                                color: Palette.fg-primary;
-                                font-size: Metrics.font-size-sm;
-                                vertical-alignment: center;
-                                horizontal-alignment: left;
-                                overflow: elide;
-                            }
+                    // Fixed height so the attribution appearing never shifts layout.
+                    Rectangle {
+                        height: Metrics.metadata-row-height;
+                        if !root.map-loading && root.map-error == "" : MetaLinkText {
+                            width: parent.width;
+                            value: "© OpenStreetMap";
+                            font-size: Metrics.font-size-xs;
+                            clicked => { root.attribution-clicked(); }
                         }
                     }
                 }

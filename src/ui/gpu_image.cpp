@@ -5,6 +5,7 @@
 #include <cmath>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -14,6 +15,7 @@
 #include "ui/gl_api.hpp"
 #include "ui/gl_program.hpp"
 #include "ui/gpu_filters.hpp"
+#include "ui/gpu_panorama.hpp"
 #include "ui/gpu_scopes.hpp"
 
 namespace biv {
@@ -22,20 +24,15 @@ namespace {
 
 namespace g = gl;
 
-constexpr g::GLenum kUNPACK_ROW_LENGTH_ENUM = 0x0CF2;
-constexpr g::GLenum kUNPACK_SKIP_ROWS_ENUM  = 0x0CF3;
+constexpr g::GLenum kUNPACK_ROW_LENGTH_ENUM  = 0x0CF2;
+constexpr g::GLenum kUNPACK_SKIP_ROWS_ENUM   = 0x0CF3;
 constexpr g::GLenum kUNPACK_SKIP_PIXELS_ENUM = 0x0CF4;
-
-// Frames a deleted texture is kept alive for, so a picture Slint is still
-// drawing never loses its texture mid-frame.
-constexpr std::uint64_t kRETIRE_FRAMES = 2;
+constexpr std::uint64_t kRETIRE_FRAMES       = 2;
 
 using g::kFRAGMENT_PRELUDE;
 using g::kQUAD_VERTEX_SOURCE;
 using g::Program;
 
-// One separable pass of a Catmull-Rom resample, scaled by the shrink factor
-// like stb_image_resize2 does, with alpha-weighted averaging.
 constexpr const char* kRESAMPLE_BODY = R"(
 uniform sampler2D u_src;
 uniform vec2 u_axis;
@@ -59,6 +56,7 @@ void main() {
     float center = (out_index + 0.5) * ratio;
     float first = ceil(center - 2.0 * stretch - 0.5);
     vec2 across = gl_FragCoord.xy * (vec2(1.0) - u_axis);
+
     vec4 sum = vec4(0.0);
     float total = 0.0;
     for (int i = 0; i < MAX_TAPS; ++i) {
@@ -81,7 +79,6 @@ void main() {
 }
 )";
 
-// Draws the image repeated over the whole viewport.
 constexpr const char* kTILE_BODY = R"(
 uniform sampler2D u_tile;
 uniform vec2 u_tile_size;
@@ -121,24 +118,35 @@ void main() {
 }
 )";
 
+std::string framebuffer_status_name(g::GLenum status) {
+    switch (status) {
+        case 0x8CD6: return "incomplete attachment";
+        case 0x8CD7: return "missing attachment";
+        case 0x8CD9: return "incomplete dimensions";
+        case 0x8CDD: return "unsupported format";
+        default: return std::format("status 0x{:X}", status);
+    }
+}
+
 struct Tex {
-    g::GLuint id      = 0;
-    int w             = 0;
-    int h             = 0;
-    bool half         = false;
-    g::GLint filter   = 0;
+    g::GLuint id    = 0;
+    int w           = 0;
+    int h           = 0;
+    bool half       = false;
+    g::GLint filter = 0;
 };
 
 struct TileKey {
-    g::GLuint tile_id    = 0;
+    g::GLuint tile_id     = 0;
     std::uint64_t content = 0;
     int w                 = 0;
     int h                 = 0;
     std::array<double, 4> a{};
     std::array<double, 2> b{};
-    bool nearest = false;
-    bool grid    = false;
+    bool nearest     = false;
+    bool grid        = false;
     double thickness = 0.0;
+
     bool operator==(const TileKey&) const = default;
 };
 
@@ -146,22 +154,71 @@ struct FilterKey {
     std::uint64_t content = 0;
     int w                 = 0;
     int h                 = 0;
+
     bool operator==(const FilterKey&) const = default;
 };
 
 struct FxKey {
-    std::uint64_t src = 0;
+    std::uint64_t src  = 0;
     channel::Mode mode = channel::Mode::RGB;
     bool heatmap       = false;
     channel::Params params;
+
     bool operator==(const FxKey&) const = default;
+};
+
+struct PanoKey {
+    std::uint64_t base_gen = 0;
+    int w                  = 0;
+    int h                  = 0;
+    PanoramaCamera cam;
+
+    bool operator==(const PanoKey&) const = default;
 };
 
 struct Published {
     g::GLuint id = 0;
     int w        = 0;
     int h        = 0;
+
     bool operator==(const Published&) const = default;
+};
+
+struct PaneSlot {
+    std::shared_ptr<const colors::RgbaBuffer> source;
+    bool source_dirty         = false;
+    std::uint64_t src_gen     = 0;
+    std::uint64_t base_gen    = 0;
+    std::uint64_t content_gen = 0;
+
+    channel::Mode mode = channel::Mode::RGB;
+    bool heatmap       = false;
+    channel::Params params;
+    GpuImageView::Scope scope = GpuImageView::Scope::None;
+
+    FxKey fx_key;
+    FilterKey filter_key;
+    TileKey tile_key;
+    PanoKey pano_key;
+
+    bool scope_stale            = false;
+    std::uint64_t scope_gen     = 0;
+    std::array<Tex, 2> scope_plot{};
+    std::size_t scope_plot_next = 0;
+
+    PanoramaCamera pano_cam;
+    std::function<void(std::shared_ptr<const colors::RgbaBuffer>)> pending_read;
+
+    Tex src;
+    Tex fx;
+    Tex mid;
+    Tex filtered;
+    Tex tiled;
+    Tex pano;
+
+    Published pub_image;
+    Published pub_tiled;
+    Published pub_pano;
 };
 
 }  // namespace
@@ -170,9 +227,10 @@ struct GpuImageView::Impl {
     g::Api gl;
     Hooks hooks;
     slint::Window* window = nullptr;
+    bool ready            = false;
+    bool failed           = false;
+    std::optional<CpuFallbackReason> failure;
 
-    bool ready  = false;
-    bool failed = false;
     bool es2                 = false;
     bool vaos                = false;
     bool half_targets        = false;
@@ -183,56 +241,39 @@ struct GpuImageView::Impl {
     Program tile;
     g::GLint attrib_resample = 0;
     g::GLint attrib_tile     = 0;
-    g::GLuint vbo = 0;
-    g::GLuint vao = 0;
-    g::GLuint fbo = 0;
+    g::GLuint vbo            = 0;
+    g::GLuint vao            = 0;
+    g::GLuint fbo            = 0;
 
-    std::shared_ptr<const colors::RgbaBuffer> source;
-    bool source_dirty = false;
-    std::uint64_t src_gen     = 0;  // bumped when the source pixels change
-    std::uint64_t content_gen = 0;  // bumped when the texture the tiles come from changes
-
-    bool tile_attempted = false;
-    bool tile_ready     = false;
+    bool tile_attempted          = false;
+    bool tile_origin_logged      = false;
+    bool warned_output_clamp     = false;
+    bool warned_panorama_failure = false;
+    bool tile_ready              = false;
 
     GpuFilters filters;
-    bool filters_attempted = false;
-    bool filters_ready     = false;
-    channel::Mode mode = channel::Mode::RGB;
-    channel::Params params;
-    bool heatmap       = false;
+    bool filters_attempted  = false;
+    bool filters_ready      = false;
     bool warned_unsupported = false;
-    std::uint64_t base_gen  = 0;  // bumped when the texture everything is drawn from changes
-    FxKey fx_key;
 
     GpuScopes scopes;
     bool scopes_attempted = false;
     bool scopes_ready     = false;
-    Scope scope       = Scope::None;
-    bool scope_stale  = false;  // the scope was just chosen, so it has not been drawn yet
-    std::uint64_t scope_gen = 0;  // the src_gen the shown scope was drawn from
-    std::array<Tex, 2> scope_plot;  // the vectorscope picture, alternated so Slint sees each as new
-    std::size_t scope_plot_next = 0;
-    std::function<void(std::shared_ptr<const colors::RgbaBuffer>)> pending_read;
 
-    Tex src;
-    Tex fx;  // `src` with the analysis view applied
-    Tex mid;
-    Tex filtered;
-    Tex tiled;
-    FilterKey filter_key;
-    TileKey tile_key;
-    Published pub_image;
-    Published pub_tiled;
+    GpuPanorama panorama;
+    bool panorama_attempted = false;
+    bool panorama_ready     = false;
 
+    std::unordered_map<int, PaneSlot> panes;
+    std::vector<int> pending_remove;
     std::vector<std::pair<g::GLuint, std::uint64_t>> retired;
     std::uint64_t frame_no = 0;
 
-    // Saves the GL state the renderer touches and puts it back afterwards:
-    // Slint's own drawing shares the context.
     class StateGuard {
     public:
-        StateGuard(Impl& impl, g::GLint attrib) : m_impl(impl), m_attrib(attrib) {
+        StateGuard(Impl& impl, g::GLint attrib, g::GLint attrib2 = -1) : m_impl(impl) {
+            m_attribs[0].index = attrib;
+            m_attribs[1].index = attrib2;
             auto& gl = impl.gl;
             gl.GetIntegerv(g::kCURRENT_PROGRAM, &m_program);
             gl.GetIntegerv(g::kARRAY_BUFFER_BINDING, &m_array_buffer);
@@ -255,8 +296,8 @@ struct GpuImageView::Impl {
                 gl.GetIntegerv(g::kVERTEX_ARRAY_BINDING, &m_vao);
                 gl.BindVertexArray(impl.vao);
             }
-            if (m_attrib >= 0)
-                gl.GetVertexAttribiv(static_cast<g::GLuint>(m_attrib), g::kVERTEX_ATTRIB_ARRAY_ENABLED, &m_attrib_on);
+            for (auto& a : m_attribs)
+                save(a);
             for (std::size_t i = 0; i < kCAPS.size(); ++i)
                 m_caps[i] = gl.IsEnabled(kCAPS[i]);
             gl.GetBooleanv(g::kCOLOR_WRITEMASK, m_mask.data());
@@ -270,8 +311,8 @@ struct GpuImageView::Impl {
             for (std::size_t i = 0; i < kCAPS.size(); ++i)
                 m_caps[i] ? gl.Enable(kCAPS[i]) : gl.Disable(kCAPS[i]);
             gl.ColorMask(m_mask[0], m_mask[1], m_mask[2], m_mask[3]);
-            if (m_attrib >= 0 && !m_attrib_on)
-                gl.DisableVertexAttribArray(static_cast<g::GLuint>(m_attrib));
+            for (const auto& a : m_attribs)
+                restore(a);
             if (m_impl.vaos)
                 gl.BindVertexArray(static_cast<g::GLuint>(m_vao));
             if (!m_impl.es2) {
@@ -292,13 +333,54 @@ struct GpuImageView::Impl {
         StateGuard& operator=(const StateGuard&) = delete;
 
     private:
+        struct Attrib {
+            g::GLint index      = -1;
+            g::GLint enabled    = 0;
+            g::GLint size       = 4;
+            g::GLint type       = static_cast<g::GLint>(g::kFLOAT);
+            g::GLint normalized = 0;
+            g::GLint stride     = 0;
+            g::GLint buffer     = 0;
+            void* pointer       = nullptr;
+        };
+
+        void save(Attrib& a) {
+            if (a.index < 0)
+                return;
+            auto& gl         = m_impl.gl;
+            const auto index = static_cast<g::GLuint>(a.index);
+            gl.GetVertexAttribiv(index, g::kVERTEX_ATTRIB_ARRAY_ENABLED, &a.enabled);
+            if (m_impl.vaos)
+                return;
+            gl.GetVertexAttribiv(index, g::kVERTEX_ATTRIB_ARRAY_SIZE, &a.size);
+            gl.GetVertexAttribiv(index, g::kVERTEX_ATTRIB_ARRAY_TYPE, &a.type);
+            gl.GetVertexAttribiv(index, g::kVERTEX_ATTRIB_ARRAY_NORMALIZED, &a.normalized);
+            gl.GetVertexAttribiv(index, g::kVERTEX_ATTRIB_ARRAY_STRIDE, &a.stride);
+            gl.GetVertexAttribiv(index, g::kVERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &a.buffer);
+            gl.GetVertexAttribPointerv(index, g::kVERTEX_ATTRIB_ARRAY_POINTER, &a.pointer);
+        }
+
+        void restore(const Attrib& a) {
+            if (a.index < 0)
+                return;
+            auto& gl         = m_impl.gl;
+            const auto index = static_cast<g::GLuint>(a.index);
+            if (!m_impl.vaos) {
+                gl.BindBuffer(g::kARRAY_BUFFER, static_cast<g::GLuint>(a.buffer));
+                gl.VertexAttribPointer(index, a.size, static_cast<g::GLenum>(a.type),
+                    static_cast<g::GLboolean>(a.normalized), a.stride, a.pointer);
+            }
+            if (!a.enabled)
+                gl.DisableVertexAttribArray(index);
+        }
+
         static constexpr std::array<g::GLenum, 5> kCAPS{
             g::kBLEND, g::kSCISSOR_TEST, g::kDEPTH_TEST, g::kSTENCIL_TEST, g::kCULL_FACE};
 
         Impl& m_impl;
-        g::GLint m_attrib;
+        std::array<Attrib, 2> m_attribs;
         g::GLint m_program = 0, m_array_buffer = 0, m_framebuffer = 0, m_active_texture = 0, m_texture = 0;
-        g::GLint m_alignment = 4, m_row_length = 0, m_skip_rows = 0, m_skip_pixels = 0, m_vao = 0, m_attrib_on = 0;
+        g::GLint m_alignment = 4, m_row_length = 0, m_skip_rows = 0, m_skip_pixels = 0, m_vao = 0;
         std::array<g::GLint, 4> m_viewport{};
         std::array<g::GLboolean, 5> m_caps{};
         std::array<g::GLboolean, 4> m_mask{};
@@ -316,23 +398,22 @@ struct GpuImageView::Impl {
         return any;
     }
 
-    // ---- Setup / teardown ----
-
-    void fail(std::string_view why) {
-        butil::log.warn("GPU image path unavailable: {}", why);
-        failed = true;
-        ready  = false;
+    void fail(CpuFallbackReason reason, std::string_view why) {
+        butil::log.warn("GPU image path unavailable, using CPU path: {}", why);
+        failed  = true;
+        failure = reason;
+        ready   = false;
+        if (hooks.cpu_fallback)
+            hooks.cpu_fallback(reason);
         if (hooks.availability)
             hooks.availability(false);
-        if (source && hooks.rejected)
-            hooks.rejected(std::exchange(source, nullptr));
-        scope_failed();
-    }
-
-    // The chosen scope cannot be drawn: the caller takes over.
-    void scope_failed() {
-        if (std::exchange(scope, Scope::None) != Scope::None && hooks.scope_unavailable)
-            hooks.scope_unavailable();
+        for (auto& [pid, slot] : panes) {
+            if (slot.source && hooks.rejected)
+                hooks.rejected(pid, std::exchange(slot.source, nullptr));
+            if (slot.scope != Scope::None && hooks.scope_unavailable)
+                hooks.scope_unavailable(pid);
+            slot.scope = Scope::None;
+        }
     }
 
     bool compile(const std::string& vs, const std::string& fs, const std::vector<const char*>& uniform_names,
@@ -341,7 +422,7 @@ struct GpuImageView::Impl {
     }
 
     [[nodiscard]] bool probe_half_targets() {
-        if (es2 || !vaos)  // half-float targets need a context of at least OpenGL ES 3 / OpenGL 3
+        if (es2 || !vaos)
             return false;
         drain_errors();
         Tex probe;
@@ -359,27 +440,32 @@ struct GpuImageView::Impl {
         if (failed || ready)
             return;
         if (!g::load(gl))
-            return fail("OpenGL entry points missing");
+            return fail(CpuFallbackReason::MissingEntryPoints, "OpenGL entry points missing");
 
-        const auto* version_raw = gl.GetString(g::kVERSION);
+        const auto* version_raw        = gl.GetString(g::kVERSION);
         const std::string_view version = version_raw ? reinterpret_cast<const char*>(version_raw) : "";
-        es2 = version.starts_with("OpenGL ES 2.");
-        const auto digit = version.find_first_of("0123456789");
-        const int major  = digit == std::string_view::npos ? 0 : version[digit] - '0';
-        vaos             = !es2 && major >= 3 && gl.has_vertex_arrays();
+        es2                            = version.starts_with("OpenGL ES 2.");
+        const auto digit               = version.find_first_of("0123456789");
+        const int major                = digit == std::string_view::npos ? 0 : version[digit] - '0';
+        vaos                           = !es2 && major >= 3 && gl.has_vertex_arrays();
+        butil::log.info("OpenGL context: {}", version);
+        if (version.starts_with("OpenGL ES"))
+            butil::log.warn("OpenGL ES context: fragment shaders may use mediump float precision, which can "
+                            "distort tiling and resampling coordinates on large images");
+        butil::log.debug("GPU textures are freed {} frames after they are replaced", kRETIRE_FRAMES);
 
         g::GLint max_tex = 0;
         gl.GetIntegerv(g::kMAX_TEXTURE_SIZE, &max_tex);
         max_texture = max_tex;
 
-        const std::string defs = "const int MAX_TAPS = " + std::to_string(kGPU_FILTER_MAX_TAPS) + ";\n";
+        const std::string defs        = "const int MAX_TAPS = " + std::to_string(kGPU_FILTER_MAX_TAPS) + ";\n";
         const std::string resample_fs = std::string(kFRAGMENT_PRELUDE) + defs + kRESAMPLE_BODY;
-
         {
             const StateGuard guard(*this, -1);
-            if (!compile(kQUAD_VERTEX_SOURCE, resample_fs, {"u_src", "u_axis", "u_in_size", "u_out_len", "u_premultiply", "u_finish"},
-                    resample, attrib_resample))
-                return fail("shader build failed");
+            if (!compile(kQUAD_VERTEX_SOURCE, resample_fs,
+                    {"u_src", "u_axis", "u_in_size", "u_out_len", "u_premultiply", "u_finish"}, resample,
+                    attrib_resample))
+                return fail(CpuFallbackReason::ShaderBuildFailed, "shader build failed");
 
             if (vaos) {
                 gl.GenVertexArrays(1, &vao);
@@ -399,12 +485,35 @@ struct GpuImageView::Impl {
             window->request_redraw();
     }
 
+    void teardown_slot_textures(PaneSlot& slot, bool immediate) {
+        for (Tex* t : {&slot.src, &slot.fx, &slot.mid, &slot.filtered, &slot.tiled, &slot.pano, &slot.scope_plot[0],
+                 &slot.scope_plot[1]}) {
+            if (immediate)
+                destroy(*t);
+            else
+                retire(*t);
+        }
+    }
+
     void teardown() {
         if (ready) {
             filters.teardown();
             scopes.teardown();
-            for (Tex* t : {&src, &fx, &mid, &filtered, &tiled, &scope_plot[0], &scope_plot[1]})
-                destroy(*t);
+            panorama.teardown();
+            for (auto& [pid, slot] : panes) {
+                (void)pid;
+                teardown_slot_textures(slot, true);
+                slot.pub_image = {};
+                slot.pub_tiled = {};
+                slot.pub_pano  = {};
+                slot.fx_key    = {};
+                slot.filter_key = {};
+                slot.tile_key  = {};
+                slot.pano_key  = {};
+                if (slot.source)
+                    slot.source_dirty = true;
+                slot.scope_stale = true;
+            }
             for (const auto& [id, frame] : retired) {
                 (void)frame;
                 gl.DeleteTextures(1, &id);
@@ -414,40 +523,30 @@ struct GpuImageView::Impl {
                 gl.DeleteProgram(resample.id);
             if (tile.id)
                 gl.DeleteProgram(tile.id);
-            if (vbo)
-                gl.DeleteBuffers(1, &vbo);
             if (fbo)
                 gl.DeleteFramebuffers(1, &fbo);
-            if (vao && vaos)
+            if (vbo)
+                gl.DeleteBuffers(1, &vbo);
+            if (vao)
                 gl.DeleteVertexArrays(1, &vao);
         }
-        resample = {};
-        tile     = {};
-        vbo = vao = fbo = 0;
-        filter_key = {};
-        tile_key   = {};
-        fx_key     = {};
-        half_targets        = false;
-        half_targets_probed = false;
+        resample            = {};
+        tile                = {};
+        fbo                 = 0;
+        vbo                 = 0;
+        vao                 = 0;
         tile_attempted      = false;
         tile_ready          = false;
         filters_attempted   = false;
         filters_ready       = false;
         scopes_attempted    = false;
         scopes_ready        = false;
-        pub_image  = {};
-        pub_tiled  = {};
-        source_dirty = source != nullptr;
-        ready        = false;
-        // Do not call hooks.availability() here: RenderingTeardown is delivered
-        // from the backend's suspend() while it holds a mutable borrow of the
-        // window adapter. Touching Slint properties would mark the window dirty
-        // and re-enter request_redraw(), panicking with "RefCell already
-        // mutably borrowed". The availability flag only matters while the
-        // window is visible, and setup() re-announces it when rendering resumes.
+        panorama_attempted  = false;
+        panorama_ready      = false;
+        half_targets_probed = false;
+        half_targets        = false;
+        ready               = false;
     }
-
-    // ---- Textures ----
 
     void destroy(Tex& t) {
         if (t.id)
@@ -470,8 +569,6 @@ struct GpuImageView::Impl {
         });
     }
 
-    // (Re)creates `t` at the given size; with `data`, fills it. False if the
-    // driver refuses.
     bool allocate(Tex& t, int w, int h, bool half, const void* data, bool retire_old = true) {
         if (t.id && (t.w != w || t.h != h || t.half != half)) {
             if (retire_old)
@@ -498,9 +595,11 @@ struct GpuImageView::Impl {
         }
         if (created || data) {
             drain_errors();
-            gl.TexImage2D(g::kTEXTURE_2D, 0, half ? static_cast<g::GLint>(g::kRGBA16F) : static_cast<g::GLint>(g::kRGBA), w, h, 0,
-                g::kRGBA, half ? g::kHALF_FLOAT : g::kUNSIGNED_BYTE, data);
+            gl.TexImage2D(g::kTEXTURE_2D, 0,
+                half ? static_cast<g::GLint>(g::kRGBA16F) : static_cast<g::GLint>(g::kRGBA), w, h, 0, g::kRGBA,
+                half ? g::kHALF_FLOAT : g::kUNSIGNED_BYTE, data);
             if (had_error()) {
+                butil::log.warn("GPU texture allocation failed ({}x{}{})", w, h, half ? ", half float" : "");
                 destroy(t);
                 return false;
             }
@@ -517,13 +616,14 @@ struct GpuImageView::Impl {
         t.filter = static_cast<g::GLint>(filter);
     }
 
-    // ---- Drawing ----
-
     bool begin_pass(const Tex& target, const Program& program, g::GLint attrib) {
+        drain_errors();
         gl.BindFramebuffer(g::kFRAMEBUFFER, fbo);
         gl.FramebufferTexture2D(g::kFRAMEBUFFER, g::kCOLOR_ATTACHMENT0, g::kTEXTURE_2D, target.id, 0);
-        if (gl.CheckFramebufferStatus(g::kFRAMEBUFFER) != g::kFRAMEBUFFER_COMPLETE)
+        if (const auto status = gl.CheckFramebufferStatus(g::kFRAMEBUFFER); status != g::kFRAMEBUFFER_COMPLETE) {
+            butil::log.warn("GPU render target incomplete ({}x{}, {})", target.w, target.h, framebuffer_status_name(status));
             return false;
+        }
         gl.Viewport(0, 0, target.w, target.h);
         gl.UseProgram(program.id);
         gl.BindBuffer(g::kARRAY_BUFFER, vbo);
@@ -534,9 +634,16 @@ struct GpuImageView::Impl {
 
     void draw_quad() { gl.DrawArrays(g::kTRIANGLE_STRIP, 0, 4); }
 
-    void resample_pass(const Tex& from, const Tex& to, bool horizontal, bool first) {
+    [[nodiscard]] bool end_pass(const char* what) {
+        if (!had_error())
+            return true;
+        butil::log.warn("GPU {} pass reported an OpenGL error", what);
+        return false;
+    }
+
+    bool resample_pass(const Tex& from, const Tex& to, bool horizontal, bool first) {
         if (!begin_pass(to, resample, attrib_resample))
-            return;
+            return false;
         gl.BindTexture(g::kTEXTURE_2D, from.id);
         gl.Uniform1i(resample.at("u_src"), 0);
         gl.Uniform2f(resample.at("u_axis"), horizontal ? 1.f : 0.f, horizontal ? 0.f : 1.f);
@@ -545,6 +652,7 @@ struct GpuImageView::Impl {
         gl.Uniform1f(resample.at("u_premultiply"), first ? 1.f : 0.f);
         gl.Uniform1f(resample.at("u_finish"), first ? 0.f : 1.f);
         draw_quad();
+        return end_pass("resample");
     }
 
     bool ensure_half_targets() {
@@ -559,13 +667,10 @@ struct GpuImageView::Impl {
         if (!tile_attempted) {
             tile_attempted       = true;
             const std::string fs = std::string(kFRAGMENT_PRELUDE) + kTILE_BODY;
-            tile_ready = compile(kQUAD_VERTEX_SOURCE, fs,
+            tile_ready           = compile(kQUAD_VERTEX_SOURCE, fs,
                 {"u_tile", "u_tile_size", "u_img_size", "u_map", "u_offset", "u_nearest", "u_grid"}, tile, attrib_tile);
-            if (tile_ready && attrib_tile != attrib_resample) {
-                gl.DeleteProgram(tile.id);
-                tile       = {};
-                tile_ready = false;
-            }
+            if (!tile_ready)
+                butil::log.warn("GPU tiled view unavailable: tile shader failed to build, it will not be retried");
         }
         return tile_ready;
     }
@@ -591,23 +696,158 @@ struct GpuImageView::Impl {
         return scopes_ready;
     }
 
-    bool render_filtered(Tex& from, int w, int h) {
-        (void)ensure_half_targets();
-        if (!allocate(mid, w, from.h, half_targets, nullptr) || !allocate(filtered, w, h, false, nullptr))
-            return false;
-        set_filter(from, g::kNEAREST);
-        set_filter(mid, g::kNEAREST);
-        resample_pass(from, mid, true, true);
-        resample_pass(mid, filtered, false, false);
-        return true;
+    bool ensure_panorama() {
+        if (!panorama_attempted) {
+            panorama_attempted = true;
+            panorama_ready     = panorama.setup({&gl, fbo, vbo, attrib_resample});
+            if (!panorama_ready) {
+                panorama.teardown();
+                butil::log.warn("GPU panorama shader unavailable");
+            }
+        }
+        return panorama_ready;
     }
 
-    bool render_tiled(Tex& tile_tex, const view::ViewInputs& in, int out_w, int out_h) {
+    static slint::Image to_image(const Tex& t) {
+        return slint::Image::create_from_borrowed_gl_2d_rgba_texture(
+            t.id, slint::Size<std::uint32_t>{static_cast<std::uint32_t>(t.w), static_cast<std::uint32_t>(t.h)});
+    }
+
+    static bool effect_active(const PaneSlot& slot) { return slot.mode != channel::Mode::RGB || slot.heatmap; }
+
+    void release_derived(PaneSlot& slot) {
+        retire(slot.fx);
+        slot.fx_key = {};
+        retire(slot.mid);
+        retire(slot.filtered);
+        retire(slot.tiled);
+        retire(slot.pano);
+        slot.filter_key = {};
+        slot.tile_key   = {};
+        slot.pano_key   = {};
+    }
+
+    void reject_source(int pid, PaneSlot& slot, std::string_view reason) {
+        auto rejected = std::exchange(slot.source, nullptr);
+        if (rejected)
+            butil::log.warn("GPU path rejected a {}x{} image: {} (texture limit {}){}", rejected->width, rejected->height,
+                reason, max_texture,
+                slot.tiled.id ? "; its tiled texture is dropped and the UI tiled image is not cleared" : "");
+        release_derived(slot);
+        retire(slot.src);
+        slot.pub_image = {};
+        slot.pub_tiled = {};
+        slot.pub_pano  = {};
+        if (rejected && hooks.rejected)
+            hooks.rejected(pid, std::move(rejected));
+        if (slot.scope != Scope::None && hooks.scope_unavailable)
+            hooks.scope_unavailable(pid);
+    }
+
+    void upload_source(int pid, PaneSlot& slot) {
+        slot.source_dirty = false;
+        if (!slot.source) {
+            release_derived(slot);
+            retire(slot.src);
+            return;
+        }
+        if (!slot.source->valid())
+            return reject_source(pid, slot, "invalid image data");
+        if (slot.source->width > max_texture || slot.source->height > max_texture)
+            return reject_source(pid, slot, "larger than one GPU texture, images are never split across textures");
+        if (!allocate(slot.src, slot.source->width, slot.source->height, false, slot.source->pixels.data()))
+            return reject_source(pid, slot, "texture upload failed");
+        ++slot.src_gen;
+        ++slot.base_gen;
+        ++slot.content_gen;
+        slot.filter_key = {};
+        slot.tile_key   = {};
+        slot.pano_key   = {};
+        slot.pub_tiled  = {};
+    }
+
+    void answer_pending_read(PaneSlot& slot, const Tex* base) {
+        if (!slot.pending_read)
+            return;
+        auto done = std::exchange(slot.pending_read, nullptr);
+        if (base != &slot.fx || !slot.fx.id)
+            return done(nullptr);
+        auto buf    = std::make_shared<colors::RgbaBuffer>();
+        buf->width  = slot.fx.w;
+        buf->height = slot.fx.h;
+        buf->pixels.resize(buf->pixel_count() * kBYTES_PER_PIXEL);
+        gl.BindFramebuffer(g::kFRAMEBUFFER, fbo);
+        gl.FramebufferTexture2D(g::kFRAMEBUFFER, g::kCOLOR_ATTACHMENT0, g::kTEXTURE_2D, slot.fx.id, 0);
+        if (gl.CheckFramebufferStatus(g::kFRAMEBUFFER) != g::kFRAMEBUFFER_COMPLETE)
+            return done(nullptr);
+        gl.PixelStorei(g::kPACK_ALIGNMENT, 1);
+        gl.ReadPixels(0, 0, slot.fx.w, slot.fx.h, g::kRGBA, g::kUNSIGNED_BYTE, buf->pixels.data());
+        gl.PixelStorei(g::kPACK_ALIGNMENT, 4);
+        done(std::move(buf));
+    }
+
+    void update_scope(int pid, PaneSlot& slot) {
+        if (slot.scope == Scope::None || !slot.src.id)
+            return;
+        if (!ensure_scopes()) {
+            if (hooks.scope_unavailable)
+                hooks.scope_unavailable(pid);
+            return;
+        }
+        if (!slot.scope_stale && slot.scope_gen == slot.src_gen)
+            return;
+        set_filter(slot.src, g::kNEAREST);
+        bool ok = false;
+        if (slot.scope == Scope::Histogram) {
+            channel::HistogramCounts counts{};
+            ok = scopes.histogram(slot.src.id, slot.src.w, slot.src.h, counts);
+            if (ok && hooks.show_histogram)
+                hooks.show_histogram(pid, counts);
+        } else {
+            Tex& plot = slot.scope_plot[slot.scope_plot_next];
+            ok        = allocate(plot, channel::kVECTORSCOPE_SIZE, channel::kVECTORSCOPE_SIZE, false, nullptr) &&
+                scopes.vectorscope(slot.src.id, slot.src.w, slot.src.h, plot.id);
+            if (ok) {
+                slot.scope_plot_next ^= 1;
+                if (hooks.show_vectorscope)
+                    hooks.show_vectorscope(pid, to_image(plot));
+            }
+        }
+        if (!ok) {
+            if (hooks.scope_unavailable)
+                hooks.scope_unavailable(pid);
+            return;
+        }
+        slot.scope_gen   = slot.src_gen;
+        slot.scope_stale = false;
+    }
+
+    bool render_filtered(PaneSlot& slot, Tex& from, int w, int h) {
+        (void)ensure_half_targets();
+        if (!allocate(slot.mid, w, from.h, half_targets, nullptr) || !allocate(slot.filtered, w, h, false, nullptr))
+            return false;
+        set_filter(from, g::kNEAREST);
+        set_filter(slot.mid, g::kNEAREST);
+        return resample_pass(from, slot.mid, true, true) && resample_pass(slot.mid, slot.filtered, false, false);
+    }
+
+    int output_extent(float view, float ratio, const char* what) {
+        const int wanted = static_cast<int>(std::lround(view * ratio));
+        const int limit  = std::max(max_texture, 1);
+        if (wanted > limit && !warned_output_clamp) {
+            warned_output_clamp = true;
+            butil::log.warn("GPU {} output of {} px exceeds the texture limit of {}; it is stretched to the view", what,
+                wanted, limit);
+        }
+        return std::clamp(wanted, 1, limit);
+    }
+
+    bool render_tiled(PaneSlot& slot, Tex& tile_tex, const view::ViewInputs& in, int out_w, int out_h) {
         const auto map = view::screen_to_image(in);
         const auto s   = view::draw_scale(in);
         TileKey key;
         key.tile_id   = tile_tex.id;
-        key.content   = content_gen;
+        key.content   = slot.content_gen;
         key.w         = out_w;
         key.h         = out_h;
         key.a         = map.a;
@@ -615,13 +855,25 @@ struct GpuImageView::Impl {
         key.nearest   = in.nearest;
         key.grid      = in.grid;
         key.thickness = s > 0.0 ? std::min(1.0, 1.0 / s) : 0.0;
-        if (tiled.id && tiled.w == out_w && tiled.h == out_h && key == tile_key)
+        if (slot.tiled.id && slot.tiled.w == out_w && slot.tiled.h == out_h && key == slot.tile_key)
             return true;
 
-        if (!ensure_tile() || !allocate(tiled, out_w, out_h, false, nullptr))
+        slot.tile_key = {};
+        if (!tile_origin_logged) {
+            tile_origin_logged = true;
+            butil::log.info("tiled view: shader maps gl_FragCoord (bottom-left origin) through screen_to_image, "
+                            "whose view space is documented as top-left origin; verify the vertical orientation. "
+                            "Tile mode also skips the image shadow and pixel grid overlay, and hover mapping "
+                            "is disabled in fit mode");
+        }
+        butil::log.debug("tiled view: out {}x{} view {}x{} ratio {} image {}x{} map [{:.4f} {:.4f} {:.4f} {:.4f}] "
+                         "offset [{:.2f} {:.2f}]",
+            out_w, out_h, in.view_w, in.view_h, in.pixel_ratio, in.image_w, in.image_h, map.a[0], map.a[1], map.a[2],
+            map.a[3], map.b[0], map.b[1]);
+        if (!ensure_tile() || !allocate(slot.tiled, out_w, out_h, false, nullptr))
             return false;
         set_filter(tile_tex, g::kNEAREST);
-        if (!begin_pass(tiled, tile, attrib_tile))
+        if (!begin_pass(slot.tiled, tile, attrib_tile))
             return false;
         gl.BindTexture(g::kTEXTURE_2D, tile_tex.id);
         gl.Uniform1i(tile.at("u_tile"), 0);
@@ -633,214 +885,165 @@ struct GpuImageView::Impl {
         gl.Uniform1f(tile.at("u_nearest"), in.nearest ? 1.f : 0.f);
         gl.Uniform1f(tile.at("u_grid"), in.grid ? static_cast<float>(key.thickness) : 0.f);
         draw_quad();
-        tile_key = key;
+        if (!end_pass("tile"))
+            return false;
+        slot.tile_key = key;
         return true;
     }
 
-    // ---- Per-frame work ----
-
-    void release_derived() {
-        retire(fx);
-        fx_key = {};
-        retire(mid);
-        retire(filtered);
-        retire(tiled);
-        filter_key = {};
-        tile_key   = {};
-    }
-
-    void reject_source() {
-        auto rejected = std::exchange(source, nullptr);
-        release_derived();
-        retire(src);
-        pub_image = {};
-        pub_tiled = {};
-        if (rejected && hooks.rejected)
-            hooks.rejected(std::move(rejected));
-        scope_failed();
-    }
-
-    void upload_source() {
-        source_dirty = false;
-        if (!source) {
-            release_derived();
-            retire(src);
+    void render_pane(int pid, PaneSlot& slot) {
+        if (slot.source_dirty)
+            upload_source(pid, slot);
+        update_scope(pid, slot);
+        if (!slot.src.id || !hooks.inputs)
             return;
-        }
-        if (!source->valid() || source->width > max_texture || source->height > max_texture)
-            return reject_source();
-        if (!allocate(src, source->width, source->height, false, source->pixels.data()))
-            return reject_source();
-        ++src_gen;
-        ++base_gen;
-        ++content_gen;
-        filter_key = {};
-        tile_key   = {};
-    }
-
-    static slint::Image to_image(const Tex& t) {
-        return slint::Image::create_from_borrowed_gl_2d_rgba_texture(
-            t.id, slint::Size<std::uint32_t>{static_cast<std::uint32_t>(t.w), static_cast<std::uint32_t>(t.h)});
-    }
-
-    bool effect_active() const { return mode != channel::Mode::RGB || heatmap; }
-
-    // Completes a read_filtered() request: the effect's pixels if `base` is
-    // them, nullptr if the plain image is what is being shown.
-    void answer_pending_read(const Tex* base) {
-        if (!pending_read)
-            return;
-        auto done = std::exchange(pending_read, nullptr);
-        if (base != &fx || !fx.id)
-            return done(nullptr);
-        auto buf    = std::make_shared<colors::RgbaBuffer>();
-        buf->width  = fx.w;
-        buf->height = fx.h;
-        buf->pixels.resize(buf->pixel_count() * kBYTES_PER_PIXEL);
-        gl.BindFramebuffer(g::kFRAMEBUFFER, fbo);
-        gl.FramebufferTexture2D(g::kFRAMEBUFFER, g::kCOLOR_ATTACHMENT0, g::kTEXTURE_2D, fx.id, 0);
-        if (gl.CheckFramebufferStatus(g::kFRAMEBUFFER) != g::kFRAMEBUFFER_COMPLETE)
-            return done(nullptr);
-        gl.PixelStorei(g::kPACK_ALIGNMENT, 1);
-        gl.ReadPixels(0, 0, fx.w, fx.h, g::kRGBA, g::kUNSIGNED_BYTE, buf->pixels.data());
-        gl.PixelStorei(g::kPACK_ALIGNMENT, 4);
-        done(std::move(buf));
-    }
-
-    // Redraws the chosen scope when the image it describes has changed.
-    void update_scope() {
-        if (scope == Scope::None || !src.id)
-            return;
-        if (!ensure_scopes())
-            return scope_failed();
-        if (!scope_stale && scope_gen == src_gen)
-            return;
-        set_filter(src, g::kNEAREST);
-        bool ok = false;
-        if (scope == Scope::Histogram) {
-            channel::HistogramCounts counts{};
-            ok = scopes.histogram(src.id, src.w, src.h, counts);
-            if (ok && hooks.show_histogram)
-                hooks.show_histogram(counts);
-        } else {
-            Tex& plot = scope_plot[scope_plot_next];
-            ok        = allocate(plot, channel::kVECTORSCOPE_SIZE, channel::kVECTORSCOPE_SIZE, false, nullptr) &&
-                scopes.vectorscope(src.id, src.w, src.h, plot.id);
-            if (ok) {
-                scope_plot_next ^= 1;
-                if (hooks.show_vectorscope)
-                    hooks.show_vectorscope(to_image(plot));
-            }
-        }
-        if (!ok)
-            return scope_failed();
-        scope_gen   = src_gen;
-        scope_stale = false;
-    }
-
-    void frame() {
-        ++frame_no;
-        free_retired();
-
-        const StateGuard guard(*this, attrib_resample);
-        if (source_dirty)
-            upload_source();
-        update_scope();
-        if (!src.id || !hooks.inputs)
-            return;
-        auto in = hooks.inputs();
+        auto in = hooks.inputs(pid);
         if (in.image_w <= 0 || in.image_h <= 0)
             return;
-        in.image_w = src.w;
-        in.image_h = src.h;
+        in.image_w = slot.src.w;
+        in.image_h = slot.src.h;
 
-        Tex* base = &src;
-        if (effect_active() && ensure_filters() && filters.supports(mode)) {
-            const FxKey key{src_gen, mode, heatmap, params};
-            if (!fx.id || key != fx_key) {
-                set_filter(src, g::kNEAREST);
-                if (allocate(fx, src.w, src.h, false, nullptr) &&
-                    filters.render(src.id, src.w, src.h, mode, params, heatmap, fx.id)) {
-                    fx_key = key;
+        Tex* base = &slot.src;
+        if (effect_active(slot) && ensure_filters() && filters.supports(slot.mode)) {
+            const FxKey key{slot.src_gen, slot.mode, slot.heatmap, slot.params};
+            if (!slot.fx.id || key != slot.fx_key) {
+                set_filter(slot.src, g::kNEAREST);
+                if (allocate(slot.fx, slot.src.w, slot.src.h, false, nullptr) &&
+                    filters.render(slot.src.id, slot.src.w, slot.src.h, slot.mode, slot.params, slot.heatmap, slot.fx.id)) {
+                    slot.fx_key = key;
                 } else {
                     butil::log.warn("GPU analysis view failed; showing the image unmodified");
-                    retire(fx);
-                    fx_key = {};
+                    retire(slot.fx);
+                    slot.fx_key = {};
                 }
-                ++base_gen;
-                ++content_gen;
+                ++slot.base_gen;
+                ++slot.content_gen;
             }
-            if (fx.id)
-                base = &fx;
+            if (slot.fx.id)
+                base = &slot.fx;
         } else {
-            if (effect_active() && !warned_unsupported) {
+            if (effect_active(slot) && !warned_unsupported) {
                 warned_unsupported = true;
                 butil::log.warn("this GPU cannot run the selected analysis view; showing the image unmodified");
             }
-            if (fx.id) {
-                retire(fx);
-                fx_key = {};
-                ++base_gen;
-                ++content_gen;
+            if (slot.fx.id) {
+                retire(slot.fx);
+                slot.fx_key = {};
+                ++slot.base_gen;
+                ++slot.content_gen;
             }
         }
-        answer_pending_read(base);
+
+        answer_pending_read(slot, base);
+
+        if (slot.pano_cam.mode != PanoramaProjection::None) {
+            const int out_w = output_extent(in.view_w, in.pixel_ratio, "panorama");
+            const int out_h = output_extent(in.view_h, in.pixel_ratio, "panorama");
+            const PanoKey pkey{slot.base_gen, out_w, out_h, slot.pano_cam};
+            if (!slot.pano.id || pkey != slot.pano_key) {
+                if (ensure_panorama() && allocate(slot.pano, out_w, out_h, false, nullptr) &&
+                    panorama.render(base->id, base->w, base->h, slot.pano_cam, out_w, out_h, slot.pano.id)) {
+                    slot.pano_key = pkey;
+                    // Re-publish as a fresh Slint image wrapper when content updates in-place.
+                    if (hooks.show_panorama)
+                        hooks.show_panorama(pid, to_image(slot.pano));
+                    slot.pub_pano = {slot.pano.id, slot.pano.w, slot.pano.h};
+                } else if (!warned_panorama_failure) {
+                    warned_panorama_failure = true;
+                    butil::log.warn("GPU panorama render failed");
+                }
+            }
+            return;
+        } else if (slot.pano.id) {
+            retire(slot.pano);
+            slot.pano_key = {};
+            slot.pub_pano = {};
+        }
 
         Tex* shown = base;
         if (const auto size = view::filtered_size(in)) {
-            const FilterKey key{base_gen, size->first, size->second};
-            if (!filtered.id || key != filter_key) {
-                if (render_filtered(*base, size->first, size->second)) {
-                    filter_key = key;
-                    ++content_gen;
+            const FilterKey key{slot.base_gen, size->first, size->second};
+            if (!slot.filtered.id || key != slot.filter_key) {
+                if (render_filtered(slot, *base, size->first, size->second)) {
+                    slot.filter_key = key;
+                    ++slot.content_gen;
                 } else {
-                    retire(mid);
-                    retire(filtered);
-                    filter_key = {};
+                    butil::log.warn("GPU downscale failed; showing the image unfiltered");
+                    retire(slot.mid);
+                    retire(slot.filtered);
+                    slot.filter_key = {};
                 }
             }
-            if (filtered.id)
-                shown = &filtered;
-        } else if (filtered.id) {
-            retire(mid);
-            retire(filtered);
-            filter_key = {};
-            ++content_gen;
+            if (slot.filtered.id)
+                shown = &slot.filtered;
+        } else if (slot.filtered.id) {
+            retire(slot.mid);
+            retire(slot.filtered);
+            slot.filter_key = {};
+            ++slot.content_gen;
         }
 
         if (!in.tiled) {
             set_filter(*shown, in.nearest ? g::kNEAREST : g::kLINEAR);
             const Published now{shown->id, shown->w, shown->h};
-            if (now != pub_image) {
-                pub_image = now;
+            if (now != slot.pub_image) {
+                slot.pub_image = now;
                 if (hooks.show_image)
-                    hooks.show_image(to_image(*shown));
+                    hooks.show_image(pid, to_image(*shown));
             }
-            if (tiled.id) {
-                retire(tiled);
-                tile_key  = {};
-                pub_tiled = {};
+            if (slot.tiled.id) {
+                retire(slot.tiled);
+                slot.tile_key  = {};
+                slot.pub_tiled = {};
             }
             return;
         }
 
-        const int out_w = std::clamp(static_cast<int>(std::lround(in.view_w * in.pixel_ratio)), 1, std::max(max_texture, 1));
-        const int out_h = std::clamp(static_cast<int>(std::lround(in.view_h * in.pixel_ratio)), 1, std::max(max_texture, 1));
-        if (!render_tiled(*shown, in, out_w, out_h))
+        const int out_w = output_extent(in.view_w, in.pixel_ratio, "tiled view");
+        const int out_h = output_extent(in.view_h, in.pixel_ratio, "tiled view");
+        const auto previous_key = slot.tile_key;
+        if (!render_tiled(slot, *shown, in, out_w, out_h)) {
+            butil::log.warn("GPU tiled view failed; showing the image untiled");
+            retire(slot.tiled);
+            slot.tile_key  = {};
+            slot.pub_tiled = {};
+            if (hooks.tile_unavailable)
+                hooks.tile_unavailable();
             return;
-        const Published now{tiled.id, tiled.w, tiled.h};
-        if (now != pub_tiled) {
-            pub_tiled = now;
-            if (hooks.show_tiled)
-                hooks.show_tiled(to_image(tiled));
         }
+        const Published now{slot.tiled.id, slot.tiled.w, slot.tiled.h};
+        // The texture is redrawn in place, so republish it whenever its content changed.
+        if (now != slot.pub_tiled || !(slot.tile_key == previous_key)) {
+            slot.pub_tiled = now;
+            if (hooks.show_tiled)
+                hooks.show_tiled(pid, to_image(slot.tiled));
+        }
+    }
+
+    void flush_removals() {
+        for (const int pid : pending_remove) {
+            if (auto it = panes.find(pid); it != panes.end()) {
+                teardown_slot_textures(it->second, false);
+                panes.erase(it);
+            }
+        }
+        pending_remove.clear();
+    }
+
+    void frame() {
+        ++frame_no;
+        free_retired();
+        flush_removals();
+        const StateGuard guard(*this, attrib_resample, attrib_tile);
+        for (auto& [pid, slot] : panes)
+            render_pane(pid, slot);
     }
 
     void on_render(slint::RenderingState state, slint::GraphicsAPI api) {
         switch (state) {
             case slint::RenderingState::RenderingSetup:
-                if (api != slint::GraphicsAPI::NativeOpenGL)
-                    return fail("renderer is not OpenGL");
+                if (api != slint::GraphicsAPI::OpenGL)
+                    return fail(CpuFallbackReason::NoOpenGL, "renderer is not OpenGL");
                 setup();
                 break;
             case slint::RenderingState::BeforeRendering:
@@ -856,22 +1059,21 @@ struct GpuImageView::Impl {
 };
 
 GpuImageView::GpuImageView(slint::Window& window, Hooks hooks) : m_impl(std::make_shared<Impl>()) {
-    m_impl->hooks  = std::move(hooks);
-    m_impl->window = &window;
+    m_impl->hooks   = std::move(hooks);
+    m_impl->window  = &window;
     const auto impl = m_impl;
     const auto err  = window.set_rendering_notifier(
         [impl](slint::RenderingState state, slint::GraphicsAPI api) { impl->on_render(state, api); });
     if (err) {
-        m_impl->failed = true;
-        butil::log.info("GPU image path unavailable: window has no OpenGL renderer");
+        m_impl->failed  = true;
+        m_impl->failure = CpuFallbackReason::NoOpenGL;
+        butil::log.warn("GPU image path unavailable, using CPU path: window has no OpenGL renderer");
     }
 }
 
 GpuImageView::~GpuImageView() {
-    // Remove the callback before the window begins tearing down its renderer.
     if (m_impl->window)
-        m_impl->window->set_rendering_notifier(
-            [](slint::RenderingState, slint::GraphicsAPI) {});
+        m_impl->window->set_rendering_notifier([](slint::RenderingState, slint::GraphicsAPI) {});
     m_impl->hooks  = {};
     m_impl->window = nullptr;
 }
@@ -880,53 +1082,88 @@ bool GpuImageView::usable() const {
     return !m_impl->failed;
 }
 
-void GpuImageView::set_effect(channel::Mode mode, bool heatmap, const channel::Params& params) {
+std::optional<CpuFallbackReason> GpuImageView::failure() const {
+    return m_impl->failure;
+}
+
+void GpuImageView::set_effect(int pane_id, channel::Mode mode, bool heatmap, const channel::Params& params) {
     auto& impl = *m_impl;
-    if (impl.mode == mode && impl.heatmap == heatmap && impl.params == params)
+    auto& slot = impl.panes[pane_id];
+    if (slot.mode == mode && slot.heatmap == heatmap && slot.params == params)
         return;
-    impl.mode               = mode;
-    impl.heatmap            = heatmap;
-    impl.params             = params;
+    slot.mode               = mode;
+    slot.heatmap            = heatmap;
+    slot.params             = params;
     impl.warned_unsupported = false;
     if (impl.window)
         impl.window->request_redraw();
 }
 
-void GpuImageView::set_scope(Scope scope) {
+void GpuImageView::set_scope(int pane_id, Scope scope) {
     auto& impl       = *m_impl;
-    impl.scope       = scope;
-    impl.scope_stale = true;
+    auto& slot       = impl.panes[pane_id];
+    slot.scope       = scope;
+    slot.scope_stale = true;
     if (impl.window)
         impl.window->request_redraw();
 }
 
-void GpuImageView::read_filtered(std::function<void(std::shared_ptr<const colors::RgbaBuffer>)> done) {
+void GpuImageView::set_panorama(int pane_id, const PanoramaCamera& cam) {
     auto& impl = *m_impl;
-    if (!impl.ready || !impl.src.id || !impl.effect_active()) {
+    auto& slot = impl.panes[pane_id];
+    if (slot.pano_cam == cam)
+        return;
+    slot.pano_cam = cam;
+    if (cam.mode == PanoramaProjection::None && impl.hooks.show_panorama)
+        impl.hooks.show_panorama(pane_id, slint::Image());
+    if (impl.window)
+        impl.window->request_redraw();
+}
+
+void GpuImageView::read_filtered(int pane_id, std::function<void(std::shared_ptr<const colors::RgbaBuffer>)> done) {
+    auto& impl = *m_impl;
+    auto it    = impl.panes.find(pane_id);
+    if (!impl.ready || it == impl.panes.end() || !it->second.src.id || !Impl::effect_active(it->second)) {
         done(nullptr);
         return;
     }
-    if (impl.pending_read)
-        impl.pending_read(nullptr);
-    impl.pending_read = std::move(done);
+    if (it->second.pending_read)
+        it->second.pending_read(nullptr);
+    it->second.pending_read = std::move(done);
     if (impl.window)
         impl.window->request_redraw();
 }
 
-void GpuImageView::set_source(std::shared_ptr<const colors::RgbaBuffer> pixels) {
-    auto& impl = *m_impl;
-    impl.source       = std::move(pixels);
-    impl.source_dirty = true;
-    if (!impl.source) {
-        impl.pub_image = {};
-        impl.pub_tiled = {};
+void GpuImageView::set_source(int pane_id, std::shared_ptr<const colors::RgbaBuffer> pixels) {
+    auto& impl        = *m_impl;
+    auto& slot        = impl.panes[pane_id];
+    slot.source       = std::move(pixels);
+    slot.source_dirty = true;
+    slot.scope_stale  = true;
+    if (!slot.source) {
+        slot.pub_image = {};
+        slot.pub_tiled = {};
+        slot.pub_pano  = {};
         if (impl.hooks.show_image)
-            impl.hooks.show_image(slint::Image());
+            impl.hooks.show_image(pane_id, slint::Image());
         if (impl.hooks.show_tiled)
-            impl.hooks.show_tiled(slint::Image());
+            impl.hooks.show_tiled(pane_id, slint::Image());
+        if (impl.hooks.show_panorama)
+            impl.hooks.show_panorama(pane_id, slint::Image());
     }
     if (impl.window)
         impl.window->request_redraw();
+}
+
+void GpuImageView::remove_pane(int pane_id) {
+    auto& impl = *m_impl;
+    if (auto it = impl.panes.find(pane_id); it != impl.panes.end()) {
+        if (it->second.pending_read)
+            std::exchange(it->second.pending_read, nullptr)(nullptr);
+        impl.pending_remove.push_back(pane_id);
+        if (impl.window)
+            impl.window->request_redraw();
+    }
 }
 
 }  // namespace biv

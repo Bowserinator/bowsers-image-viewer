@@ -81,7 +81,6 @@ export component ScrollView {
         x: parent.width - self.width;
         y: 0px;
         height: horizontal-bar.visible ? parent.height - horizontal-bar.height : parent.height;
-        horizontal: false;
         maximum: flickable.content-height - flickable.height;
         page-size: flickable.height;
     }
@@ -101,7 +100,6 @@ export component ScrollView {
 export component ListView inherits ScrollView {
     VerticalLayout {
         alignment: start;
-        spacing: 0px;
         width: root.visible-width;
         @children
     }

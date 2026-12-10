@@ -32,10 +32,10 @@ namespace {
 
 // Listable media file (image, or video when the build has video support).
 // The extension fits std::string's small-buffer, so butil::lower doesn't allocate.
-bool is_image_name(std::string_view name) {
+bool is_image_name(std::string_view name, bool include_art) {
     const auto dot = name.rfind('.');
     return dot != std::string_view::npos && dot != 0 &&
-           butil::contains(kALL_EXTENSIONS, butil::lower(name.substr(dot)));
+           is_supported_extension(butil::lower(name.substr(dot)), true, include_art);
 }
 
 // True if `name`'s extension is a video extension, for picking the "video"
@@ -174,6 +174,14 @@ void FolderModel::set_root(const fs::path& dir) {
     if (on_loading_changed)
         on_loading_changed(true);
     start_scan(0);
+}
+
+void FolderModel::set_include_art(bool include_art) {
+    if (m_include_art == include_art)
+        return;
+    m_include_art = include_art;
+    if (!m_listings.empty() && m_listings[0])
+        set_root(m_listings[0]->dir);
 }
 
 void FolderModel::set_sort(SortMode mode, bool descending) {
@@ -337,7 +345,7 @@ void FolderModel::cancel_all_jobs() {
 // ---------------------------------------------------------------------------
 
 FolderModel::ScanResult FolderModel::scan_directory(
-    const fs::path& dir, SortMode mode, bool descending, const std::atomic<bool>& cancel) {
+    const fs::path& dir, SortMode mode, bool descending, bool include_art, const std::atomic<bool>& cancel) {
     ScanResult out;
 
 #if defined(_WIN32)
@@ -359,7 +367,7 @@ FolderModel::ScanResult FolderModel::scan_directory(
             const bool is_dir      = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
             const bool is_reparse  = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
             if (!is_dir) {
-                if (!has_ext_w(wname, kALL_EXTENSIONS))
+                if (!has_ext_w(wname, kALL_EXTENSIONS) && (!include_art || !has_ext_w(wname, kART_EXTENSIONS)))
                     continue;
                 std::error_code e2;
                 if (is_reparse && !fs::is_regular_file(dir / fn, e2))
@@ -408,7 +416,7 @@ FolderModel::ScanResult FolderModel::scan_directory(
         const std::string name = path_to_utf8(de.path().filename());
         if (!is_dir) {
             // Cheap name check first; only stat/type-check plausible images.
-            if (!is_image_name(name) || !de.is_regular_file(e2))
+            if (!is_image_name(name, include_art) || !de.is_regular_file(e2))
                 continue;
         }
         if (out.arena.size() + name.size() >= UINT32_MAX)
@@ -467,8 +475,9 @@ void FolderModel::start_scan(std::uint32_t listing_id) {
                     job,
                     dir        = m_listings[listing_id]->dir,
                     mode       = m_sort_mode,
-                    descending = m_sort_descending] {
-        auto result = std::make_shared<ScanResult>(scan_directory(dir, mode, descending, job->cancel));
+                    descending = m_sort_descending,
+                    load_art   = m_include_art] {
+        auto result = std::make_shared<ScanResult>(scan_directory(dir, mode, descending, load_art, job->cancel));
         if (job->cancel.load())
             return;
         slint::invoke_from_event_loop([weak, listing_id, job, result] {

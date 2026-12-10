@@ -32,7 +32,6 @@ component FolderItem inherits Rectangle {
             Image {
                 width: root.folder-row.is-dir && root.folder-row.loading ? 0px : 16px;
                 height: 16px;
-                vertical-alignment: center;
                 source: root.folder-row.is-dir
                     ? (root.folder-row.expanded ? Icons.folder-open : Icons.folder)
                     : (root.folder-row.is-video ? Icons.video-file : Icons.image);

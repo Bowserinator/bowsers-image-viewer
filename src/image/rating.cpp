@@ -28,7 +28,7 @@ std::optional<std::int64_t> find_int(const Data& data, const char* key) {
     const auto it = data.findKey(Key(key));
     if (it == data.end())
         return std::nullopt;
-    const auto value = it->toInt64();
+    const auto value = exiv2_to_int64(*it);
     if (!it->value().ok())
         return std::nullopt;
     return value;

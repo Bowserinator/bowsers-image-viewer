@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -10,13 +11,20 @@ namespace biv::sidebar {
 // One line of the metadata page: a section title, a label/value pair, or a
 // label with a 0-5 star rating.
 struct MetadataRow {
-    enum class Kind { Header, Text, Stars };
+    enum class Kind { Header, Text, Stars, Link };
     Kind kind = Kind::Text;
     std::string label;
     std::string value;
     int stars = 0;
     // The value is itself a fixed label that should be translated.
     bool translate_value = false;
+    // Keep the value on one line and truncate it instead of wrapping.
+    bool elide = false;
+};
+
+struct GpsCoords {
+    double latitude  = 0.0;
+    double longitude = 0.0;
 };
 
 struct FileMetadata {
@@ -24,6 +32,7 @@ struct FileMetadata {
     // Everything the metadata page shows, grouped into titled sections.
     // Details the file doesn't carry are left out.
     std::vector<MetadataRow> rows;
+    std::optional<GpsCoords> gps;
 };
 
 // `filename`, `width` and `height` describe the decoded image being shown.

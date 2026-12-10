@@ -8,7 +8,7 @@ import { Icons } from "../icons.slint";
 export struct ToastEntry {
     id: int,
     text: string,
-    // 0 = info, 1 = success, 2 = error.
+    // 0 = info, 1 = success, 2 = error, 3 = warning.
     kind: int,
     // 1..5 shows "<text> <filled stars> / <empty stars>"; 0 shows text only.
     rating: int,
@@ -41,9 +41,11 @@ component Toast inherits Rectangle {
     property <bool> leaving: false;
     property <duration> fade: 180ms;
     property <color> toast-bg: root.entry.kind == 1 ? Palette.toast-success-bg
-        : root.entry.kind == 2 ? Palette.toast-error-bg : Palette.toast-info-bg;
+        : root.entry.kind == 2 ? Palette.toast-error-bg
+        : root.entry.kind == 3 ? Palette.toast-warning-bg : Palette.toast-info-bg;
     property <color> toast-fg: root.entry.kind == 1 ? Palette.toast-success-fg
-        : root.entry.kind == 2 ? Palette.toast-error-fg : Palette.toast-info-fg;
+        : root.entry.kind == 2 ? Palette.toast-error-fg
+        : root.entry.kind == 3 ? Palette.toast-warning-fg : Palette.toast-info-fg;
 
     height: 30px;
     width: body.preferred-width;
@@ -92,7 +94,6 @@ component Toast inherits Rectangle {
                 tint: root.toast-fg;
             }
             for i in root.entry.rating > 0 ? 5 - root.entry.rating : 0: ToastStar {
-                filled: false;
                 tint: root.toast-fg;
             }
             Rectangle {

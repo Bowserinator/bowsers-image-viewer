@@ -1,0 +1,54 @@
+// dropdown_menu.slint
+// Reusable dropdown popup row and container shared by toolbar menus.
+
+import { Palette, Metrics } from "../theme.slint";
+
+export component DropdownRow inherits Rectangle {
+    in property <image> icon;
+    in property <bool> show-icon: true;
+    in property <string> label;
+    callback clicked();
+
+    height: 26px;
+    background: touch.has-hover ? Palette.bg-active.with-alpha(0.12) : transparent;
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+
+    HorizontalLayout {
+        padding-left: Metrics.spacing-sm;
+        padding-right: Metrics.spacing-sm;
+        spacing: Metrics.spacing-sm;
+
+        Rectangle {
+            width: Metrics.icon-size;
+            Image {
+                source: root.icon;
+                width: Metrics.icon-size;
+                height: Metrics.icon-size;
+                colorize: Palette.fg-primary;
+                visible: root.show-icon;
+            }
+        }
+
+        Text {
+            text: root.label;
+            color: Palette.fg-primary;
+            font-size: Metrics.font-size-md;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component DropdownFrame inherits Rectangle {
+    background: Palette.bg-panel-alt;
+    border-width: Metrics.border-width;
+    border-color: Palette.border;
+
+    VerticalLayout {
+        padding: Metrics.border-width;
+        @children
+    }
+}

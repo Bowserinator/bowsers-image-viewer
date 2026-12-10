@@ -277,7 +277,6 @@ export component FilterPanel inherits Rectangle {
                 if root.mode == ChannelMode.adaptive-binary: SliderRow {
                     label: @tr("Offset");
                     value-text: round(root.params.adaptive-offset);
-                    minimum: 0;
                     maximum: 40;
                     step: 1;
                     value: root.params.adaptive-offset;
@@ -368,7 +367,6 @@ export component FilterPanel inherits Rectangle {
                     SliderRow {
                         label: @tr("Hue");
                         value-text: round(root.params.hue-center) + "°";
-                        minimum: 0;
                         maximum: 360;
                         step: 1;
                         value: root.params.hue-center;
@@ -378,7 +376,6 @@ export component FilterPanel inherits Rectangle {
                     SliderRow {
                         label: @tr("Width");
                         value-text: round(root.params.hue-width) + "°";
-                        minimum: 0;
                         maximum: 360;
                         step: 1;
                         value: root.params.hue-width;
@@ -397,7 +394,6 @@ export component FilterPanel inherits Rectangle {
                     SliderRow {
                         label: @tr("Luminance");
                         value-text: round(root.params.lum-center);
-                        minimum: 0;
                         maximum: 255;
                         step: 1;
                         value: root.params.lum-center;
@@ -407,7 +403,6 @@ export component FilterPanel inherits Rectangle {
                     SliderRow {
                         label: @tr("Width");
                         value-text: round(root.params.lum-width);
-                        minimum: 0;
                         maximum: 255;
                         step: 1;
                         value: root.params.lum-width;
@@ -426,7 +421,6 @@ export component FilterPanel inherits Rectangle {
                     SliderRow {
                         label: @tr("Threshold");
                         value-text: root.params.threshold-value;
-                        minimum: 0;
                         maximum: 255;
                         step: 1;
                         value: root.params.threshold-value;

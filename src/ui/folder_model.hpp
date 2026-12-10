@@ -52,6 +52,7 @@ public:
     // Sets the sort for all listings (dirs still first). Re-scans from the
     // current root, so expanded sub-folders collapse.
     void set_sort(SortMode mode, bool descending);
+    void set_include_art(bool include_art);
 
     // Marks `file` as the current image. If its folder is outside the current
     // tree, the tree is re-rooted at that folder first.
@@ -103,7 +104,7 @@ private:
     };
 
     static ScanResult scan_directory(
-        const std::filesystem::path& dir, SortMode mode, bool descending, const std::atomic<bool>& cancel);
+        const std::filesystem::path& dir, SortMode mode, bool descending, bool include_art, const std::atomic<bool>& cancel);
     static std::string make_key(const std::filesystem::path& p);
 
     void start_scan(std::uint32_t listing_id);
@@ -125,6 +126,7 @@ private:
 
     SortMode m_sort_mode   = SortMode::Name;
     bool m_sort_descending = false;
+    bool m_include_art     = true;
 
     std::string m_root_key;
     std::string m_cur_dir;   // key of the current image's folder

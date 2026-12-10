@@ -37,9 +37,15 @@ export component Sidebar inherits Rectangle {
     cache-rendering-hint: true;
     in property <[MetaSection]> metadata-sections: [];
     in property <string> encoding: "";
+    in property <bool> map-visible: false;
+    in property <bool> map-loading: false;
+    in property <image> map-image;
+    in property <string> map-error: "";
+    callback metadata-link-clicked(string);
+    callback map-attribution-clicked();
     in-out property <SidebarTab> active-tab: SidebarTab.metadata;
-    in-out property <ChannelMode> channel-mode: ChannelMode.rgb;
-    in-out property <bool> heatmap-enabled: false;
+    in property <ChannelMode> channel-mode: ChannelMode.rgb;
+    in property <bool> heatmap-enabled: false;
     in property <bool> tile-image: false;
     in property <bool> tile-enabled: true;
     callback tile-toggled();
@@ -61,8 +67,6 @@ export component Sidebar inherits Rectangle {
     }
 
     VerticalLayout {
-        spacing: 0px;
-
         HorizontalLayout {
             TabButton {
                 label: @tr("View");
@@ -90,19 +94,19 @@ export component Sidebar inherits Rectangle {
             tile-image: root.tile-image;
             tile-enabled: root.tile-enabled;
             tile-toggled => { root.tile-toggled(); }
-            mode-changed(m) => {
-                root.channel-mode = m;
-                root.channel-mode-changed(m);
-            }
-            heatmap-changed(enabled) => {
-                root.heatmap-enabled = enabled;
-                root.heatmap-changed(enabled);
-            }
+            mode-changed(m) => { root.channel-mode-changed(m); }
+            heatmap-changed(enabled) => { root.heatmap-changed(enabled); }
         }
         if root.active-tab == SidebarTab.metadata : MetadataPage {
             vertical-stretch: 1;
             sections: root.metadata-sections;
             encoding: root.encoding;
+            map-visible: root.map-visible;
+            map-loading: root.map-loading;
+            map-image: root.map-image;
+            map-error: root.map-error;
+            link-clicked(v) => { root.metadata-link-clicked(v); }
+            attribution-clicked => { root.map-attribution-clicked(); }
         }
         if root.active-tab == SidebarTab.folder : FolderPage {
             vertical-stretch: 1;

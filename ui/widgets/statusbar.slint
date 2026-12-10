@@ -43,7 +43,6 @@ component IconButton inherits Rectangle {
                     height: root.has-icon ? Metrics.icon-size : 0px;
                     colorize: root.icon-color;
                     visible: root.has-icon;
-                    vertical-alignment: center;
                 }
                 @children
             }
@@ -68,9 +67,11 @@ export component StatusBar inherits Rectangle {
     in property <string> file-size: "";
     in property <bool> sidebar-visible: true;
     in property <bool> thumbstrip-visible: true;
+    in property <bool> slideshow-active: false;
     in property <SortOption> sort-option: SortOption.name;
     in property <string> sort-tooltip: root.sort-option == SortOption.name ? @tr("Sort by name")
                                       : root.sort-option == SortOption.size ? @tr("Sort by size")
+                                      : root.sort-option == SortOption.random ? @tr("Sort randomly")
                                       : @tr("Sort by date modified");
     in property <bool> sort-descending: false;
     in property <string> sort-direction-tooltip: root.sort-descending ? @tr("Sort descending") : @tr("Sort ascending");
@@ -89,6 +90,7 @@ export component StatusBar inherits Rectangle {
     callback toggle-thumbstrip();
     callback sort-clicked();
     callback sort-direction-clicked();
+    callback slideshow-clicked();
     callback prev-clicked();
     callback next-clicked();
     callback fit-clicked();
@@ -136,6 +138,7 @@ export component StatusBar inherits Rectangle {
                     tooltip-above: true;  // lives in the bottom status bar
                     icon: root.sort-option == SortOption.name ? Icons.sort-alpha
                         : root.sort-option == SortOption.size ? Icons.sort-size
+                        : root.sort-option == SortOption.random ? Icons.shuffle
                         : Icons.sort-time;
                     icon-color: Palette.fg-muted;
                     clicked => { root.sort-clicked(); }
@@ -148,6 +151,17 @@ export component StatusBar inherits Rectangle {
                     icon: root.sort-descending ? Icons.sort-descending : Icons.sort-ascending;
                     icon-color: Palette.fg-muted;
                     clicked => { root.sort-direction-clicked(); }
+                }
+                IconButton {
+                    active: root.slideshow-active;
+                    enabled: root.total-files > 0;
+                    tooltip-text: @tr("Slideshow");
+                    has-icon: true;
+                    tooltip-above: true;
+                    icon: Icons.video-player;
+                    icon-color: root.slideshow-active ? Palette.bg-app
+                        : root.total-files > 0 ? Palette.fg-muted : Palette.fg-disabled;
+                    clicked => { root.slideshow-clicked(); }
                 }
             }
 

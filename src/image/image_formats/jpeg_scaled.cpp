@@ -8,6 +8,7 @@
 
 #include <jpeglib.h>
 
+#include "butil/log.hpp"
 #include "image/thumbnail.hpp"
 #include "util/file.hpp"
 #include "util/image_limits.hpp"
@@ -38,10 +39,18 @@ void on_jpeg_message(j_common_ptr, int) {}
 void on_jpeg_output(j_common_ptr) {}
 
 struct DecodedJpeg {
-    std::uint8_t* pixels = nullptr;  // malloc'd RGBA8, caller frees
-    int width            = 0;
-    int height           = 0;
+    std::uint8_t* pixels      = nullptr;  // malloc'd RGBA8, caller frees
+    int width                 = 0;
+    int height                = 0;
+    unsigned source_width     = 0;
+    unsigned source_height    = 0;
+    unsigned scale_denom      = 1;
+    const char* reject_reason = nullptr;  // static string, set when the file is refused on purpose
 };
+
+unsigned ceil_div(unsigned value, unsigned divisor) {
+    return (value + divisor - 1) / divisor;
+}
 
 // Exactly one of `file` / `memory` is the source. Everything between setjmp()
 // and the returns is plain C (no C++ objects with destructors), because a
@@ -81,28 +90,42 @@ bool decode(std::FILE* file, const std::uint8_t* memory, std::size_t memory_size
     jpeg_read_header(raw(), TRUE);
 
     // libjpeg can't convert CMYK/YCCK to RGB; leave those to stb_image.
-    // The header dimensions are untrusted: validate before choosing sizes.
-    if (cinfo.jpeg_color_space == JCS_CMYK || cinfo.jpeg_color_space == JCS_YCCK ||
-        !rgba_byte_size(cinfo.image_width, cinfo.image_height)) {
+    // The header dimensions are untrusted: validate the per-side limit before
+    // choosing sizes. The total pixel limit applies to the decoded output, which
+    // may be a reduced-scale version of the image.
+    const unsigned width  = cinfo.image_width;
+    const unsigned height = cinfo.image_height;
+    if (cinfo.jpeg_color_space == JCS_CMYK || cinfo.jpeg_color_space == JCS_YCCK || width == 0 || height == 0 ||
+        width > static_cast<unsigned>(kMAX_IMAGE_DIMENSION) || height > static_cast<unsigned>(kMAX_IMAGE_DIMENSION)) {
         jpeg_destroy_decompress(raw());
         return false;
     }
 
+    // A multi-scan (progressive) file is buffered whole before any pixel is
+    // output, at full size regardless of the output scale.
+    if (!rgba_byte_size(width, height) && jpeg_has_multiple_scans(raw())) {
+        out->reject_reason = "progressive JPEG exceeds the image size limit";
+        jpeg_destroy_decompress(raw());
+        return false;
+    }
+
+    unsigned denom = 1;
     if (max_dim > 0) {
         // Pick the largest reduction (1/1, 1/2, 1/4, 1/8) whose output is still at
         // least thumbnail-sized, so the final resize only ever shrinks.
-        const auto target =
-            channel::thumbnail_size(static_cast<int>(cinfo.image_width), static_cast<int>(cinfo.image_height), max_dim);
-        unsigned denom = 1;
-        while (denom < 8 && cinfo.image_width / (denom * 2) >= static_cast<unsigned>(target.width) &&
-               cinfo.image_height / (denom * 2) >= static_cast<unsigned>(target.height))
+        const auto target = channel::thumbnail_size(static_cast<int>(width), static_cast<int>(height), max_dim);
+        while (denom < 8 && width / (denom * 2) >= static_cast<unsigned>(target.width) &&
+               height / (denom * 2) >= static_cast<unsigned>(target.height))
             denom *= 2;
 
-        raw()->scale_num           = 1;
-        raw()->scale_denom         = denom;
         raw()->dct_method          = JDCT_IFAST;  // thumbnails: speed over the last bit of accuracy
         raw()->do_fancy_upsampling = FALSE;
+    } else {
+        while (denom < 8 && !rgba_byte_size(ceil_div(width, denom), ceil_div(height, denom)))
+            denom *= 2;
     }
+    raw()->scale_num       = 1;
+    raw()->scale_denom     = denom;
     raw()->out_color_space = JCS_EXT_RGBA;
     jpeg_start_decompress(raw());
 
@@ -124,15 +147,25 @@ bool decode(std::FILE* file, const std::uint8_t* memory, std::size_t memory_size
     }
     jpeg_finish_decompress(raw());
 
-    out->pixels = pixels;
-    out->width  = static_cast<int>(cinfo.output_width);
-    out->height = static_cast<int>(cinfo.output_height);
+    out->pixels        = pixels;
+    out->width         = static_cast<int>(cinfo.output_width);
+    out->height        = static_cast<int>(cinfo.output_height);
+    out->source_width  = width;
+    out->source_height = height;
+    out->scale_denom   = denom;
     jpeg_destroy_decompress(raw());
     return true;
 }
 
 std::optional<colors::RgbaBuffer> finish(DecodedJpeg decoded, int max_dim) {
     std::unique_ptr<std::uint8_t, decltype(&std::free)> owner(decoded.pixels, &std::free);
+    if (max_dim == 0 && decoded.scale_denom > 1)
+        butil::log.warn("JPEG {}x{} exceeds the image size limit; loaded at 1/{} scale ({}x{})",
+            decoded.source_width,
+            decoded.source_height,
+            decoded.scale_denom,
+            decoded.width,
+            decoded.height);
     if (max_dim > 0)
         return channel::make_thumbnail(
             decoded.pixels, decoded.width, decoded.height, static_cast<std::size_t>(decoded.width) * kBYTES_PER_PIXEL, max_dim);
@@ -140,8 +173,9 @@ std::optional<colors::RgbaBuffer> finish(DecodedJpeg decoded, int max_dim) {
     if (!bytes)
         return std::nullopt;
     colors::RgbaBuffer buf;
-    buf.width  = decoded.width;
-    buf.height = decoded.height;
+    buf.width      = decoded.width;
+    buf.height     = decoded.height;
+    buf.downscaled = decoded.scale_denom > 1;
     buf.pixels.assign(decoded.pixels, decoded.pixels + *bytes);
     return buf;
 }
@@ -157,15 +191,21 @@ std::optional<colors::RgbaBuffer> decode_jpeg_scaled(const std::filesystem::path
     DecodedJpeg decoded;
     const bool ok = decode(file, nullptr, 0, max_dim, &decoded);
     std::fclose(file);
-    if (!ok)
+    if (!ok) {
+        if (decoded.reject_reason)
+            butil::log.error("'{}': {}", path.string(), decoded.reject_reason);
         return std::nullopt;
+    }
     return finish(decoded, max_dim);
 }
 
 std::optional<colors::RgbaBuffer> decode_jpeg_scaled(std::span<const std::byte> bytes, int max_dim) {
     DecodedJpeg decoded;
-    if (!decode(nullptr, reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size(), max_dim, &decoded))
+    if (!decode(nullptr, reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size(), max_dim, &decoded)) {
+        if (decoded.reject_reason)
+            butil::log.error("{}", decoded.reject_reason);
         return std::nullopt;
+    }
     return finish(decoded, max_dim);
 }
 

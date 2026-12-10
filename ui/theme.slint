@@ -21,7 +21,16 @@ export enum SidebarTab { ops, metadata, folder }
 // persisted to disk as a plain int (see kSTORE_KEY_SORT_OPTION in
 // src/ui/app.cpp), so the C++ side converts it via an explicit switch keyed
 // on these names, not a numeric clamp against a separately hardcoded max.
-export enum SortOption { name, size, mtime }
+export enum SortOption { name, size, mtime, random }
+
+export enum PanoramaMode {
+    disabled,
+    equirectangular,
+    cylindrical,
+    spherical,
+    globe-equirectangular,
+    globe-web-mercator,
+}
 
 export global Palette {
     in-out property <bool> dark-mode: true;
@@ -40,6 +49,8 @@ export global Palette {
     out property <color> toast-success-fg: dark-mode ? #c8e6c9 : #1b5e20;
     out property <color> toast-info-bg: dark-mode ? #0d47a1 : #bbdefb;
     out property <color> toast-info-fg: dark-mode ? #bbdefb : #0d47a1;
+    out property <color> toast-warning-bg: dark-mode ? #7a4b00 : #ffe0b2;
+    out property <color> toast-warning-fg: dark-mode ? #ffe0b2 : #4a2c00;
 
     // Foreground
     out property <color> fg-primary: dark-mode ? #e6e6e6 : #1a1a1a;
@@ -50,6 +61,8 @@ export global Palette {
     out property <color> accent: dark-mode ? #4f8cff : #2563eb;
     out property <color> accent-hover: dark-mode ? #6ea0ff : #3b82f6;
     out property <color> accent-active: dark-mode ? #3a6fd9 : #1d4ed8;
+    out property <color> link: dark-mode ? #64b5f6 : #1565c0;
+    out property <color> link-hover: dark-mode ? #90caf9 : #0d47a1;
     out property <color> bg-active: dark-mode ? #ffffff : #333333;
 
     // Borders (thin, flat, no glow/shadow)

@@ -91,4 +91,12 @@ inline std::uintmax_t file_size_of(const std::filesystem::path& path) {
     return ec ? 0 : size;
 }
 
+inline std::optional<std::int64_t> file_mtime_ticks(const std::filesystem::path& path) {
+    std::error_code ec;
+    const auto mt = std::filesystem::last_write_time(path, ec);
+    if (ec)
+        return std::nullopt;
+    return mt.time_since_epoch().count();
+}
+
 }  // namespace biv

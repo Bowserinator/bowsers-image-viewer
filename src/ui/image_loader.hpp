@@ -1,5 +1,7 @@
 #pragma once
 
+// Background decode, preload, and metadata worker pool for the UI thread.
+
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
@@ -12,6 +14,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "core/source.hpp"
@@ -25,8 +28,17 @@ struct MainLoadResult {
     std::uint64_t seq        = 0;
     std::uint64_t folder_gen = 0;
     std::size_t index        = 0;
+    int pane_id              = 0;
+    bool is_hot_reload       = false;
     std::optional<ImageDocument> doc;
     std::optional<colors::RgbaBuffer> thumb;
+};
+
+struct PreloadResult {
+    std::uint64_t folder_gen = 0;
+    std::string key;
+    std::int64_t mtime_ticks = 0;
+    std::optional<ImageDocument> doc;
 };
 
 struct ThumbResult {
@@ -37,10 +49,10 @@ struct ThumbResult {
 
 struct MetaResult {
     std::uint64_t seq = 0;
+    int pane_id       = 0;
     sidebar::FileMetadata meta;
 };
 
-// Background decode/metadata worker pool producing plain buffers for the UI thread.
 class ImageLoader {
 public:
     ImageLoader();
@@ -49,19 +61,25 @@ public:
     void set_on_ready(std::function<void()> cb);
     void ack_notify() noexcept;
 
-    [[nodiscard]] std::uint64_t request_main(
-        std::size_t index, const ImageSource& src, std::uint64_t folder_gen, bool want_thumb = true);
+    // Queues the main image for a pane. Any earlier request for the same pane
+    // is cancelled, including one that is already decoding: its result is
+    // dropped and it no longer holds up this request.
+    [[nodiscard]] std::uint64_t request_main(std::size_t index, const ImageSource& src,
+        std::uint64_t folder_gen, bool want_thumb = true, int pane_id = 0, bool is_hot_reload = false);
 
     bool request_thumb(std::size_t index, const ImageSource& src, std::uint64_t folder_gen, std::int32_t priority);
 
+    void request_preload(const ImageSource& src, std::uint64_t folder_gen, std::int64_t mtime_ticks);
+    void clear_preloads();
+
     [[nodiscard]] std::uint64_t request_metadata(
-        const ImageSource& src, std::string filename, int width, int height);
+        const ImageSource& src, std::string filename, int width, int height, int pane_id = 0);
 
     void set_thumb_window(std::size_t first, std::size_t last);
-
     void clear(bool clear_main = true);
 
     std::vector<MainLoadResult> take_main_results();
+    std::vector<PreloadResult> take_preload_results();
     std::vector<ThumbResult> take_thumb_results();
     std::vector<MetaResult> take_meta_results();
 
@@ -72,6 +90,16 @@ private:
         ImageSource source;
         std::uint64_t folder_gen = 0;
         bool want_thumb          = true;
+        int pane_id              = 0;
+        bool is_hot_reload       = false;
+        std::shared_ptr<std::atomic<bool>> cancelled;
+    };
+
+    struct PreloadJob {
+        ImageSource source;
+        std::string key;
+        std::uint64_t folder_gen = 0;
+        std::int64_t mtime_ticks = 0;
     };
 
     struct ThumbJob {
@@ -85,30 +113,43 @@ private:
         std::uint64_t seq = 0;
         ImageSource source;
         std::string filename;
-        int width  = 0;
-        int height = 0;
+        int width   = 0;
+        int height  = 0;
+        int pane_id = 0;
     };
 
     void main_loop(std::stop_token stop);
+    void preload_loop(std::stop_token stop);
     void thumb_loop(std::stop_token stop);
     void meta_loop(std::stop_token stop);
     void notify_ready();
 
     std::mutex m_mutex;
     std::condition_variable m_main_cv;
+    std::condition_variable m_preload_cv;
     std::condition_variable m_thumb_cv;
     std::condition_variable m_meta_cv;
 
-    std::optional<MainRequest> m_main_request;
+    // At most one pending main request per pane (latest supersedes older).
+    std::unordered_map<int, MainRequest> m_main_requests;
+    // Cancel flag of each pane's latest main request.
+    std::unordered_map<int, std::shared_ptr<std::atomic<bool>>> m_main_cancel;
     std::uint64_t m_last_main_seq = 0;
+    std::size_t m_main_busy       = 0;
+
+    std::deque<PreloadJob> m_preload_jobs;
+    std::set<std::string> m_pending_preloads;
+
     std::deque<ThumbJob> m_thumb_jobs;
     std::set<std::size_t> m_pending_thumbs;
     std::size_t m_thumb_win_lo = 0;
     std::size_t m_thumb_win_hi = 0;
+
     std::optional<MetaRequest> m_meta_request;
     std::uint64_t m_last_meta_seq = 0;
 
     std::deque<MainLoadResult> m_main_done;
+    std::deque<PreloadResult> m_preload_done;
     std::deque<ThumbResult> m_thumb_done;
     std::deque<MetaResult> m_meta_done;
 
@@ -116,8 +157,9 @@ private:
     std::function<void()> m_on_ready;
     std::atomic<bool> m_notify_pending{false};
 
-    // Must stay LAST so worker threads stop and join before state is destroyed.
-    std::jthread m_main_worker;
+    // Must stay last so workers join before state is destroyed.
+    std::vector<std::jthread> m_main_workers;
+    std::jthread m_preload_worker;
     std::jthread m_meta_worker;
     std::vector<std::jthread> m_thumb_workers;
 };

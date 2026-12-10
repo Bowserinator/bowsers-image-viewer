@@ -74,6 +74,12 @@ inline constexpr GLenum kLINK_STATUS              = 0x8B82;
 inline constexpr GLenum kINFO_LOG_LENGTH          = 0x8B84;
 inline constexpr GLenum kCURRENT_PROGRAM          = 0x8B8D;
 inline constexpr GLenum kVERTEX_ATTRIB_ARRAY_ENABLED = 0x8622;
+inline constexpr GLenum kVERTEX_ATTRIB_ARRAY_SIZE = 0x8623;
+inline constexpr GLenum kVERTEX_ATTRIB_ARRAY_STRIDE = 0x8624;
+inline constexpr GLenum kVERTEX_ATTRIB_ARRAY_TYPE = 0x8625;
+inline constexpr GLenum kVERTEX_ATTRIB_ARRAY_POINTER = 0x8645;
+inline constexpr GLenum kVERTEX_ATTRIB_ARRAY_NORMALIZED = 0x886A;
+inline constexpr GLenum kVERTEX_ATTRIB_ARRAY_BUFFER_BINDING = 0x889F;
 inline constexpr GLenum kFRAMEBUFFER              = 0x8D40;
 inline constexpr GLenum kFRAMEBUFFER_BINDING      = 0x8CA6;
 inline constexpr GLenum kCOLOR_ATTACHMENT0        = 0x8CE0;
@@ -130,6 +136,7 @@ inline constexpr GLenum kNO_ERROR                 = 0;
     X(EnableVertexAttribArray, void, (GLuint))                                                                 \
     X(DisableVertexAttribArray, void, (GLuint))                                                                \
     X(GetVertexAttribiv, void, (GLuint, GLenum, GLint*))                                                       \
+    X(GetVertexAttribPointerv, void, (GLuint, GLenum, void**))                                                 \
     X(VertexAttribPointer, void, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void*))                     \
     X(GenFramebuffers, void, (GLsizei, GLuint*))                                                               \
     X(DeleteFramebuffers, void, (GLsizei, const GLuint*))                                                      \

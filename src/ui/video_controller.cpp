@@ -161,8 +161,6 @@ struct VideoController::Impl {
     void show(const colors::RgbaBuffer& pixels) {
         if (frame_sink)
             frame_sink(std::make_shared<const colors::RgbaBuffer>(pixels));
-        else
-            window->set_current_image(to_slint_image(pixels));
     }
 
     void publish_state() {

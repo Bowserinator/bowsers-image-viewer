@@ -51,6 +51,11 @@ inline constexpr std::string_view kSTORE_KEY_SHOW_HOVER_INFO       = "show_hover
 inline constexpr std::string_view kSTORE_KEY_MARK_CURRENT_COLOR    = "mark_current_color";
 inline constexpr std::string_view kSTORE_KEY_FILTER_PARAMS         = "filter_params";
 inline constexpr std::string_view kSTORE_KEY_FILTER_PANEL_POS      = "filter_panel_pos";
+inline constexpr std::string_view kSTORE_KEY_HOT_RELOAD            = "hot_reload";
+inline constexpr std::string_view kSTORE_KEY_RECURSIVE             = "find_files_recursively";
+inline constexpr std::string_view kSTORE_KEY_LOAD_ART_FILES        = "load_art_files";
+inline constexpr std::string_view kSTORE_KEY_SHOW_TABS             = "show_tabs";
+inline constexpr std::string_view kSTORE_KEY_SYNC_SPLIT_VIEW       = "sync_split_view";
 
 class Store {
 public:

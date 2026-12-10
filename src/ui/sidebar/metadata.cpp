@@ -76,7 +76,24 @@ std::optional<double> gps_component(const Exiv2::ExifData& d, const char* key) {
     return part(0) + part(1) / 60.0 + part(2) / 3600.0;
 }
 
-// Returns "lat, lon" (W/S negative) or empty when either coordinate is absent.
+std::optional<GpsCoords> extract_gps(const Exiv2::ExifData& d) {
+    const auto lat = gps_component(d, "Exif.GPSInfo.GPSLatitude");
+    const auto lon = gps_component(d, "Exif.GPSInfo.GPSLongitude");
+    if (!lat || !lon)
+        return std::nullopt;
+    auto lat_v = *lat;
+    auto lon_v = *lon;
+    const auto* lat_ref = find_datum(d, "Exif.GPSInfo.GPSLatitudeRef");
+    const auto* lon_ref = find_datum(d, "Exif.GPSInfo.GPSLongitudeRef");
+    const auto lat_ref_text = lat_ref ? lat_ref->toString() : std::string{};
+    const auto lon_ref_text = lon_ref ? lon_ref->toString() : std::string{};
+    if (!lat_ref_text.empty() && (lat_ref_text[0] == 'S' || lat_ref_text[0] == 's'))
+        lat_v = -lat_v;
+    if (!lon_ref_text.empty() && (lon_ref_text[0] == 'W' || lon_ref_text[0] == 'w'))
+        lon_v = -lon_v;
+    return GpsCoords{lat_v, lon_v};
+}
+
 std::string format_gps(const Exiv2::ExifData& d) {
     const auto lat = gps_component(d, "Exif.GPSInfo.GPSLatitude");
     const auto lon = gps_component(d, "Exif.GPSInfo.GPSLongitude");
@@ -229,6 +246,7 @@ struct ExifRow {
     std::size_t order;
     std::string label;
     std::string value;
+    MetadataRow::Kind kind = MetadataRow::Kind::Text;
 };
 
 template <class Key, class Data>
@@ -236,7 +254,7 @@ std::optional<std::int64_t> find_int(const Data& data, const char* key) {
     const auto it = data.findKey(Key(key));
     if (it == data.end())
         return std::nullopt;
-    const auto value = it->toInt64();
+    const auto value = exiv2_to_int64(*it);
     if (!it->value().ok())
         return std::nullopt;
     return value;
@@ -263,9 +281,9 @@ std::vector<ExifRow> read_exif_rows_from(const Exiv2::ExifData& d) {
         return rows;
 
     std::size_t order = 0;
-    auto add          = [&](Group g, std::string label, std::string value) {
+    auto add          = [&](Group g, std::string label, std::string value, MetadataRow::Kind kind = MetadataRow::Kind::Text) {
         if (!value.empty())
-            rows.push_back({g, order++, std::move(label), std::move(value)});
+            rows.push_back({g, order++, std::move(label), std::move(value), kind});
     };
 
     add(Group::Camera, "Camera",
@@ -279,7 +297,7 @@ std::vector<ExifRow> read_exif_rows_from(const Exiv2::ExifData& d) {
         add(info.group, info.label, exif_value(d, info.key));
     }
 
-    add(Group::Location, "Position", format_gps(d));
+    add(Group::Location, "Position", format_gps(d), MetadataRow::Kind::Link);
     add(Group::Location, "Altitude", exif_value(d, "Exif.GPSInfo.GPSAltitude"));
 
     for (const char* group : {"Image", "Photo"}) {
@@ -305,6 +323,10 @@ FileMetadata build_basic_metadata(const ImageSource& src, const std::string& fil
     auto text = [&](std::string label, std::string value) {
         if (!value.empty())
             meta.rows.push_back({MetadataRow::Kind::Text, std::move(label), std::move(value), 0, false});
+    };
+    auto text_elided = [&](std::string label, std::string value) {
+        if (!value.empty())
+            meta.rows.push_back({MetadataRow::Kind::Text, std::move(label), std::move(value), 0, false, true});
     };
     auto header = [&](std::string title) {
         meta.rows.push_back({MetadataRow::Kind::Header, std::move(title), {}, 0, false});
@@ -334,8 +356,8 @@ FileMetadata build_basic_metadata(const ImageSource& src, const std::string& fil
     meta.size = disk_path.empty() ? std::string() : format_bytes(file_size_of(disk_path));
 
     header("METADATA");
-    text("Name", filename);
-    text("Path", path_to_utf8(disk_path));
+    text_elided("Name", filename);
+    text_elided("Path", path_to_utf8(disk_path));
     if (width > 0 && height > 0) {
         text("Dimensions", std::to_string(width) + " x " + std::to_string(height));
         const double mp = static_cast<double>(width) * height / 1e6;
@@ -376,10 +398,6 @@ FileMetadata collect_metadata(const ImageSource& src, const std::string& filenam
     if (exif_path.empty())
         return meta;
 
-    auto text = [&](std::string label, std::string value) {
-        if (!value.empty())
-            meta.rows.push_back({MetadataRow::Kind::Text, std::move(label), std::move(value), 0, false});
-    };
     auto header = [&](std::string title) {
         meta.rows.push_back({MetadataRow::Kind::Header, std::move(title), {}, 0, false});
     };
@@ -391,6 +409,7 @@ FileMetadata collect_metadata(const ImageSource& src, const std::string& filenam
         const auto r = rating_from_image(*image);
         if (r.exif_rating || r.exif_rating_percent || r.xmp_rating)
             meta.rows.push_back({MetadataRow::Kind::Stars, "Rating", {}, stars_from(r), false});
+        meta.gps = extract_gps(image->exifData());
         exif = read_exif_rows_from(image->exifData());
     } catch (const std::exception&) {
         return meta;
@@ -405,7 +424,7 @@ FileMetadata collect_metadata(const ImageSource& src, const std::string& filenam
             current = row.group;
             header(kGROUP_TITLES[static_cast<std::size_t>(row.group)]);
         }
-        text(std::move(row.label), std::move(row.value));
+        meta.rows.push_back({row.kind, std::move(row.label), std::move(row.value), 0, false});
     }
     return meta;
 }

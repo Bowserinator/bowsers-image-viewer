@@ -47,15 +47,25 @@ bool compile_program(Api& gl, const std::string& vs, const std::string& fs,
     GLint linked = 0;
     gl.GetProgramiv(program, kLINK_STATUS, &linked);
     if (!linked) {
-        butil::log.warn("GPU shader failed to link");
+        GLint len = 0;
+        gl.GetProgramiv(program, kINFO_LOG_LENGTH, &len);
+        std::string log(static_cast<std::size_t>(std::max(len, 1)), '\0');
+        gl.GetProgramInfoLog(program, len, nullptr, log.data());
+        butil::log.warn("GPU shader failed to link: {}", log.c_str());
         gl.DeleteProgram(program);
         return false;
     }
     out.id = program;
     out.uniforms.clear();
-    for (const char* name : uniform_names)
-        out.uniforms.emplace_back(name, gl.GetUniformLocation(program, name));
+    for (const char* name : uniform_names) {
+        const GLint location = gl.GetUniformLocation(program, name);
+        if (location < 0)
+            butil::log.warn("GPU shader uniform {} not found (unused or optimized out)", name);
+        out.uniforms.emplace_back(name, location);
+    }
     attrib = gl.GetAttribLocation(program, "a_pos");
+    if (attrib < 0)
+        butil::log.warn("GPU shader attribute a_pos not found");
     return attrib >= 0;
 }
 

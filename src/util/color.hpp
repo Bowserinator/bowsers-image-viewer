@@ -33,6 +33,8 @@ struct RgbaBuffer {
     int width  = 0;
     int height = 0;
     std::vector<std::uint8_t> pixels;  // RGBA8, width*height*4 bytes
+    // True when the pixels are a smaller version of the image they came from.
+    bool downscaled = false;
 
     [[nodiscard]] std::size_t pixel_count() const noexcept {
         return static_cast<std::size_t>(width) * static_cast<std::size_t>(height);

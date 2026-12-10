@@ -10,28 +10,37 @@
 #include "image/thumbnail.hpp"
 
 namespace biv {
-
 namespace {
 
 std::size_t thumb_worker_count() {
     return std::clamp<std::size_t>(std::thread::hardware_concurrency() / 2, 2, kMAX_THUMB_WORKERS);
 }
 
+std::size_t max_main_workers() {
+    return std::clamp<std::size_t>(std::thread::hardware_concurrency() / 2, 2, kMAX_MAIN_WORKERS);
+}
+
 }  // namespace
 
-ImageLoader::ImageLoader() : m_main_worker([this](std::stop_token st) { main_loop(st); }) {}
+ImageLoader::ImageLoader() {
+    m_main_workers.emplace_back([this](std::stop_token st) { main_loop(st); });
+}
 
 ImageLoader::~ImageLoader() {
     set_on_ready({});
-    m_main_worker.request_stop();
+    if (m_preload_worker.joinable())
+        m_preload_worker.request_stop();
     if (m_meta_worker.joinable())
         m_meta_worker.request_stop();
     {
         std::lock_guard lk(m_mutex);
+        for (auto& w : m_main_workers)
+            w.request_stop();
         for (auto& w : m_thumb_workers)
             w.request_stop();
     }
     m_main_cv.notify_all();
+    m_preload_cv.notify_all();
     m_thumb_cv.notify_all();
     m_meta_cv.notify_all();
 }
@@ -58,11 +67,21 @@ void ImageLoader::notify_ready() {
         cb();
 }
 
-std::uint64_t ImageLoader::request_main(
-    std::size_t index, const ImageSource& src, std::uint64_t folder_gen, bool want_thumb) {
+std::uint64_t ImageLoader::request_main(std::size_t index, const ImageSource& src,
+    std::uint64_t folder_gen, bool want_thumb, int pane_id, bool is_hot_reload) {
     std::lock_guard lk(m_mutex);
     const auto seq = ++m_last_main_seq;
-    m_main_request = MainRequest{seq, index, src, folder_gen, want_thumb};
+    auto& latest   = m_main_cancel[pane_id];
+    if (latest)
+        latest->store(true, std::memory_order_relaxed);
+    latest = std::make_shared<std::atomic<bool>>(false);
+    m_main_requests[pane_id] = MainRequest{seq, index, src, folder_gen, want_thumb, pane_id, is_hot_reload, latest};
+
+    // A decode that was just cancelled cannot be interrupted, so give the new
+    // request its own worker rather than queueing it behind that decode.
+    const auto idle = m_main_workers.size() - m_main_busy;
+    if (m_main_requests.size() > idle && m_main_workers.size() < max_main_workers())
+        m_main_workers.emplace_back([this](std::stop_token st) { main_loop(st); });
     m_main_cv.notify_one();
     return seq;
 }
@@ -94,12 +113,35 @@ bool ImageLoader::request_thumb(
     return true;
 }
 
-std::uint64_t ImageLoader::request_metadata(const ImageSource& src, std::string filename, int width, int height) {
+void ImageLoader::request_preload(const ImageSource& src, std::uint64_t folder_gen, std::int64_t mtime_ticks) {
+    std::lock_guard lk(m_mutex);
+    const std::string key = source_key(src);
+    if (key.empty() || m_pending_preloads.count(key))
+        return;
+    if (!m_preload_worker.joinable())
+        m_preload_worker = std::jthread([this](std::stop_token st) { preload_loop(st); });
+    m_pending_preloads.insert(key);
+    m_preload_jobs.push_back(PreloadJob{src, key, folder_gen, mtime_ticks});
+    while (m_preload_jobs.size() > kPRELOAD_CACHE_CAPACITY * 2) {
+        m_pending_preloads.erase(m_preload_jobs.front().key);
+        m_preload_jobs.pop_front();
+    }
+    m_preload_cv.notify_one();
+}
+
+void ImageLoader::clear_preloads() {
+    std::lock_guard lk(m_mutex);
+    m_preload_jobs.clear();
+    m_pending_preloads.clear();
+}
+
+std::uint64_t ImageLoader::request_metadata(
+    const ImageSource& src, std::string filename, int width, int height, int pane_id) {
     std::lock_guard lk(m_mutex);
     if (!m_meta_worker.joinable())
         m_meta_worker = std::jthread([this](std::stop_token st) { meta_loop(st); });
     const auto seq = ++m_last_meta_seq;
-    m_meta_request = MetaRequest{seq, src, std::move(filename), width, height};
+    m_meta_request = MetaRequest{seq, src, std::move(filename), width, height, pane_id};
     m_meta_cv.notify_one();
     return seq;
 }
@@ -118,10 +160,16 @@ void ImageLoader::set_thumb_window(std::size_t first, std::size_t last) {
 
 void ImageLoader::clear(bool clear_main) {
     std::lock_guard lk(m_mutex);
-    if (clear_main)
-        m_main_request.reset();
+    if (clear_main) {
+        m_main_requests.clear();
+        for (auto& [pane_id, cancelled] : m_main_cancel)
+            cancelled->store(true, std::memory_order_relaxed);
+        m_main_cancel.clear();
+    }
     m_thumb_jobs.clear();
     m_pending_thumbs.clear();
+    m_preload_jobs.clear();
+    m_pending_preloads.clear();
     m_thumb_win_lo = 0;
     m_thumb_win_hi = 0;
 }
@@ -133,6 +181,16 @@ std::vector<MainLoadResult> ImageLoader::take_main_results() {
     for (auto& r : m_main_done)
         out.push_back(std::move(r));
     m_main_done.clear();
+    return out;
+}
+
+std::vector<PreloadResult> ImageLoader::take_preload_results() {
+    std::lock_guard lk(m_mutex);
+    std::vector<PreloadResult> out;
+    out.reserve(m_preload_done.size());
+    for (auto& r : m_preload_done)
+        out.push_back(std::move(r));
+    m_preload_done.clear();
     return out;
 }
 
@@ -161,39 +219,85 @@ void ImageLoader::main_loop(std::stop_token stop) {
         std::optional<MainRequest> req;
         {
             std::unique_lock lk(m_mutex);
-            m_main_cv.wait(lk, [&] { return stop.stop_requested() || m_main_request.has_value(); });
+            m_main_cv.wait(lk, [&] { return stop.stop_requested() || !m_main_requests.empty(); });
             if (stop.stop_requested())
                 break;
-            req = std::move(m_main_request);
-            m_main_request.reset();
+            auto it = m_main_requests.begin();
+            req     = std::move(it->second);
+            m_main_requests.erase(it);
+            ++m_main_busy;
         }
+        const auto is_cancelled = [&] { return req->cancelled->load(std::memory_order_relaxed); };
 
-        if (!req.has_value())
-            continue;
-
-        MainLoadResult out;
-        out.seq        = req->seq;
-        out.folder_gen = req->folder_gen;
-        out.index      = req->index;
-
-        try {
-            auto decoded = ImageDocument::load(req->source);
-            if (decoded) {
-                if (req->want_thumb)
-                    out.thumb = channel::make_thumbnail(decoded->pixels());
-                out.doc = std::move(decoded);
-            } else {
-                butil::log.error("Async load failed for '{}'", display_name(req->source));
+        std::optional<MainLoadResult> out;
+        if (!is_cancelled()) {
+            out.emplace();
+            out->seq           = req->seq;
+            out->folder_gen    = req->folder_gen;
+            out->index         = req->index;
+            out->pane_id       = req->pane_id;
+            out->is_hot_reload = req->is_hot_reload;
+            try {
+                auto decoded = ImageDocument::load(req->source);
+                if (decoded) {
+                    if (req->want_thumb && !is_cancelled()) {
+                        try {
+                            out->thumb = channel::make_thumbnail(decoded->pixels());
+                        } catch (const std::exception& e) {
+                            butil::log.error("Thumbnail for '{}' threw: {}", display_name(req->source), e.what());
+                        }
+                    }
+                    out->doc = std::move(decoded);
+                } else {
+                    butil::log.error("Async load failed for '{}'", display_name(req->source));
+                }
+            } catch (const std::exception& e) {
+                out->doc.reset();
+                out->thumb.reset();
+                butil::log.error("Async load of '{}' threw: {}", display_name(req->source), e.what());
             }
-        } catch (const std::exception& e) {
-            out.doc.reset();
-            out.thumb.reset();
-            butil::log.error("Async load of '{}' threw: {}", display_name(req->source), e.what());
+            if (is_cancelled())
+                out.reset();
         }
-
+        const bool deliver = out.has_value();
         {
             std::lock_guard lk(m_mutex);
-            m_main_done.push_back(std::move(out));
+            --m_main_busy;
+            if (deliver)
+                m_main_done.push_back(std::move(*out));
+        }
+        if (deliver)
+            notify_ready();
+    }
+}
+
+void ImageLoader::preload_loop(std::stop_token stop) {
+    while (!stop.stop_requested()) {
+        std::optional<PreloadJob> job;
+        {
+            std::unique_lock lk(m_mutex);
+            m_preload_cv.wait(lk, [&] { return stop.stop_requested() || !m_preload_jobs.empty(); });
+            if (stop.stop_requested())
+                break;
+            job = std::move(m_preload_jobs.front());
+            m_preload_jobs.pop_front();
+        }
+        if (!job)
+            continue;
+        PreloadResult out;
+        out.folder_gen  = job->folder_gen;
+        out.key         = job->key;
+        out.mtime_ticks = job->mtime_ticks;
+        try {
+            out.doc = ImageDocument::load(job->source);
+        } catch (const std::exception&) {
+            out.doc.reset();
+        }
+        {
+            std::lock_guard lk(m_mutex);
+            m_pending_preloads.erase(job->key);
+            if (out.doc)
+                m_preload_done.push_back(std::move(out));
         }
         notify_ready();
     }
@@ -214,7 +318,6 @@ void ImageLoader::thumb_loop(std::stop_token stop) {
             job = std::move(*best);
             m_thumb_jobs.erase(best);
         }
-
         ThumbResult out;
         out.folder_gen = job->folder_gen;
         out.index      = job->index;
@@ -225,7 +328,6 @@ void ImageLoader::thumb_loop(std::stop_token stop) {
         }
         if (!out.pixels)
             out.pixels = channel::make_black_thumbnail();
-
         {
             std::lock_guard lk(m_mutex);
             m_pending_thumbs.erase(job->index);
@@ -246,18 +348,16 @@ void ImageLoader::meta_loop(std::stop_token stop) {
             req = std::move(m_meta_request);
             m_meta_request.reset();
         }
-
         if (!req.has_value())
             continue;
-
         MetaResult out;
-        out.seq = req->seq;
+        out.seq     = req->seq;
+        out.pane_id = req->pane_id;
         try {
             out.meta = sidebar::collect_metadata(req->source, req->filename, req->width, req->height);
         } catch (const std::exception& e) {
             butil::log.error("Metadata load of '{}' threw: {}", req->filename, e.what());
         }
-
         {
             std::lock_guard lk(m_mutex);
             m_meta_done.push_back(std::move(out));

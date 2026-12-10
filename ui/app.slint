@@ -1,8 +1,8 @@
-// app.slint — root window
-// Importing a font file embeds it in the binary and registers its family
-// for font-family / default-font-family lookups.
+// Main application window layout, multi-split viewports, overlays, and keyboard shortcuts.
+
 import "../assets/IBM_Plex_Sans/IBMPlexSans-VariableFont_wdth,wght.ttf";
 import "../assets/IBM_Plex_Mono/IBMPlexMono-Regular.ttf";
+
 import {
     Palette,
     Metrics,
@@ -10,33 +10,29 @@ import {
     InterpolationMode,
     SidebarTab,
     SortOption,
+    PanoramaMode,
 } from "theme.slint";
 import { Palette as WidgetPalette } from "std-widgets.slint";
+import { Strings } from "strings.slint";
 import { Toolbar } from "widgets/toolbar.slint";
-import { TabBar, TabEntry } from "widgets/tabbar.slint";
-import { ChannelMode } from "sidebar/pages/image_ops_page.slint";
+import { TabEntry } from "widgets/tabbar.slint";
+import { ViewportPane, PaneState } from "widgets/viewport_pane.slint";
 import { Thumbstrip, ThumbEntry } from "widgets/thumbstrip.slint";
 import { StatusBar } from "widgets/statusbar.slint";
-import { VideoControls } from "widgets/video_controls.slint";
-import { ViewportLegend } from "widgets/viewport_legend.slint";
-import { HistogramOverlay } from "widgets/histogram_overlay.slint";
-import { VectorscopeOverlay } from "widgets/vectorscope_overlay.slint";
-import { FilterPanel, FilterParams } from "widgets/filter_panel.slint";
 import { Sidebar } from "sidebar/sidebar.slint";
 import { FolderRow } from "sidebar/pages/folder_page.slint";
-import { ToastHost, ToastEntry } from "widgets/toast.slint";
-import { Strings } from "strings.slint";
 import { MetaItem, MetaSection } from "sidebar/pages/metadata_page.slint";
+import { ChannelMode } from "sidebar/pages/image_ops_page.slint";
+import { FilterPanel, FilterParams } from "widgets/filter_panel.slint";
+import { VideoControls } from "widgets/video_controls.slint";
+import { ToastHost, ToastEntry } from "widgets/toast.slint";
 import { TooltipLayer } from "widgets/tooltip_layer.slint";
 
-// Palette/Metrics/BgColorMode/SidebarTab are re-exported so C++ gets a
-// `global<Palette>()` / `global<Metrics>()` accessor and the two enum types:
-// only globals/types exported (or re-exported) from the *main* .slint file
-// are exposed to the generated C++ header.
 export {
-    ChannelMode,
     ThumbEntry,
+    FolderRow,
     TabEntry,
+    PaneState,
     ToastEntry,
     FilterParams,
     MetaItem,
@@ -49,59 +45,17 @@ export {
     InterpolationMode,
     SidebarTab,
     SortOption,
-}
-component PixelGrid inherits Rectangle {
-    in property <length> cell: 1px;
-    in property <length> pan-x: 0px;
-    in property <length> pan-y: 0px;
-    in property <length> wrap-w: 0px;
-    in property <length> wrap-h: 0px;
-    in property <length> view-w: 0px;
-    in property <length> view-h: 0px;
-    in property <bool> transposed: false;
-    clip: true;
-
-    property <length> offset-x: (root.wrap-w - root.width) / 2;
-    property <length> offset-y: (root.wrap-h - root.height) / 2;
-    property <length> reach-x: root.transposed ? root.view-w + root.view-h : root.view-w;
-    property <length> reach-y: root.transposed ? root.view-w + root.view-h : root.view-h;
-    property <length> vis-left: root.pan-x - root.offset-x;
-    property <length> vis-top: root.pan-y - root.offset-y;
-    property <int> col-first: max(0, floor((root.vis-left) / root.cell) - 1);
-    property <int> col-last: min(ceil(root.width / root.cell), floor((root.vis-left + root.reach-x) / root.cell) + 2);
-    property <int> row-first: max(0, floor((root.vis-top) / root.cell) - 1);
-    property <int> row-last: min(ceil(root.height / root.cell), floor((root.vis-top + root.reach-y) / root.cell) + 2);
-
-    for i in max(0, root.col-last - root.col-first): Rectangle {
-        x: (root.col-first + i) * root.cell;
-        y: 0;
-        width: 1px;
-        height: 100%;
-        background: #8080808a;
-    }
-    for j in max(0, root.row-last - root.row-first): Rectangle {
-        x: 0;
-        y: (root.row-first + j) * root.cell;
-        width: 100%;
-        height: 1px;
-        background: #8080808a;
-    }
+    PanoramaMode,
+    ChannelMode,
 }
 
 export component AppWindow inherits Window {
-    // Shown as the OS window title, which is also what the taskbar/task
-    // switcher display for this window. Falls back to the plain app name
-    // when no image is open yet.
     title: root.current-filename == "" ? @tr("Bowser's Image Viewer") : @tr("{} — Bowser's Image Viewer", root.current-filename);
-    background: Palette.bg-app;
+    background: root.slideshow-active ? #000000 : Palette.bg-app;
     icon: @image-url("icon.png");
     default-font-family: "IBM Plex Sans";
     default-font-size: Metrics.font-size-sm;
 
-    // Restored inner size. Bound as preferred-* so the first layout uses this
-    // instead of content size, which would overwrite Window::set_size().
-    // Defaults come from Metrics (theme.slint); C++ only overwrites
-    // restored-width/-height once it has read a saved size off disk.
     in-out property <float> restored-width: Metrics.window-width-default;
     in-out property <float> restored-height: Metrics.window-height-default;
     preferred-width: root.restored-width * 1px;
@@ -109,58 +63,74 @@ export component AppWindow inherits Window {
     min-width: Metrics.window-width-min * 1px;
     min-height: Metrics.window-height-min * 1px;
 
-    // ---- State driven from C++ (AppController) ----
-    in property <image> current-image;
+    // ---- Global & focused-pane state driven from C++ ----
+    in property <[PaneState]> panes: [];
+    in property <bool> can-split: true;
     in property <string> current-filename: "";
     in property <int> image-width: 0;
     in property <int> image-height: 0;
+    in property <string> current-file-size: "";
+    in property <string> current-file-encoding: "";
+    in property <bool> is-favorited: false;
+    in property <bool> gpu-view-available: false;
+
     in-out property <InterpolationMode> interpolation-mode: InterpolationMode.regular;
     in-out property <bool> tile-image: false;
     in-out property <bool> show-hover-info: false;
     in-out property <bool> mark-current-color: false;
-    in property <string> hover-info-text: "";
-    in property <image> tiled-image;
-    in property <bool> gpu-view-available: false;
     in-out property <bool> fit-mode: true;
-    in-out property <float> zoom-percent: 100;
-    in property <string> source-label: "";
+    in-out property <bool> flip-h: false;
+    in-out property <bool> flip-v: false;
+    in-out property <bool> mouse-in-image: false;
+    in-out property <int> mouse-img-x: 0;
+    in-out property <int> mouse-img-y: 0;
+
     in property <[ThumbEntry]> thumbnails: [];
     in property <int> thumb-entries-offset: 0;
     in property <int> thumb-entries-total: 0;
-    in property <[TabEntry]> tabs: [];
+    in property <int> thumb-current-index: 0;
     in property <[ToastEntry]> toasts: [];
     in property <[FolderRow]> folder-rows: [];
     in property <bool> folder-loading: false;
-    in property <int> thumb-current-index: 0;
+
     in-out property <ChannelMode> channel-mode: ChannelMode.rgb;
     in-out property <bool> heatmap-enabled: false;
-    in property <bool> histogram-visible: false;
-    in property <bool> vectorscope-visible: false;
-    in property <image> vectorscope-plot;
-    in property <string> histogram-path-r: "";
-    in property <string> histogram-path-g: "";
-    in property <string> histogram-path-b: "";
-    in property <string> histogram-path-k: "";
-    in property <string> histogram-label-r-text: "";
-    in property <string> histogram-label-g-text: "";
-    in property <string> histogram-label-b-text: "";
-    in property <string> histogram-label-k-text: "";
-    in property <bool> histogram-marker-visible: false;
-    in property <float> histogram-marker-x: 0;
-    in property <float> histogram-marker-y: 0;
-    in property <bool> vectorscope-marker-visible: false;
-    in property <float> vectorscope-marker-x: 0;
-    in property <float> vectorscope-marker-y: 0;
-    in-out property <bool> image-loading: false;
     in-out property <bool> sidebar-visible: true;
     in-out property <bool> thumbstrip-visible: true;
     in-out property <SortOption> sort-option: SortOption.name;
     in-out property <bool> sort-descending: false;
     in-out property <SidebarTab> sidebar-active-tab: SidebarTab.metadata;
-    in property <bool> is-favorited: false;
     in-out property <bool> filter-favorites: false;
     in-out property <BgColorMode> bg-color-mode: BgColorMode.black;
     in-out property <bool> dark-mode <=> Palette.dark-mode;
+
+    // ---- Feature settings & UI state ----
+    in-out property <bool> remember-zoom: false;
+    in-out property <bool> find-files-recursively: false;
+    in-out property <bool> only-images: false;
+    in-out property <bool> hot-reload: true;
+    in-out property <bool> load-art-files: true;
+    in-out property <bool> show-tabs: true;
+    in-out property <bool> sync-split-view: false;
+    in-out property <PanoramaMode> panorama-mode: PanoramaMode.disabled;
+    in property <bool> panorama-enabled: false;
+    in property <bool> is-fullscreen: false;
+
+    // ---- Slideshow state ----
+    in property <bool> slideshow-active: false;
+    in property <image> slideshow-current-image;
+    in property <image> slideshow-prev-image;
+    in property <float> slideshow-fade: 1.0;
+    in property <float> slideshow-zoom: 1.08;
+    in property <float> slideshow-prev-zoom: 1.0;
+
+    // ---- Metadata & map tile state ----
+    in property <[MetaSection]> metadata-sections: [];
+    in property <bool> location-map-visible: false;
+    in property <bool> location-map-loading: false;
+    in property <image> location-map-image;
+    in property <string> location-map-error: "";
+
     in-out property <FilterParams> filter-params: {
         high-pass-radius: 2.5,
         dog-fine: 0.5,
@@ -186,170 +156,56 @@ export component AppWindow inherits Window {
     };
     in-out property <float> filter-panel-fx: 0;
     in-out property <float> filter-panel-fy: 0;
-    in-out property <bool> remember-zoom: false;
-    in-out property <bool> only-images: false;
-    in property <string> viewport-message: "";
+
+    // ---- Video playback state ----
+    in property <bool> video-active: false;
+    in property <bool> video-playing: false;
+    in property <bool> video-has-audio: false;
+    in property <float> video-position: 0;
+    in property <float> video-duration: 0;
+    in property <string> video-time-text: "";
+    in-out property <float> video-volume: 1.0;
+
     in-out property <length> sidebar-width: Metrics.sidebar-width;
     in-out property <length> thumbstrip-height: Metrics.thumbstrip-height;
-    in property <string> current-file-size: "";
-    in property <string> current-file-encoding: "";
-    in property <[MetaSection]> metadata-sections: [];
 
-    // ---- Video / animated GIF playback (driven by VideoController) ----
-    in property <bool> video-active: false;
-    in property <bool> video-has-audio: false;
-    in property <bool> video-playing: false;
-    in property <float> video-position: 0;     // seconds
-    in property <float> video-duration: 0;     // seconds
-    in property <string> video-time-text: "";
-    in-out property <float> video-volume: 1;   // 0..1
-
-    // ---- View-only transforms ----
-    in-out property <int> rotation: 0;  // 0, 90, 180, 270
-    in-out property <bool> flip-h: false;
-    in-out property <bool> flip-v: false;
-
-    // ---- Transparency checkerboard ----
-    // `checkerboard-image` is 1 pixel per cell; `checker-cell` is the on-screen
-    // cell size (power of 2). The pattern is clipped to the image bounds.
-    in property <bool> has-transparency: false;
-    in property <image> checkerboard-image;
-    in property <length> checker-cell: Metrics.checker-cell-base;
-
-    // ---- Viewport dimensions (read by C++ for zoom clamping) ----
-    out property <float> viewport-w: viewport.width / 1px;
-    out property <float> viewport-h: viewport.height / 1px;
     out property <float> thumb-viewport-x: thumb.viewport-x;
     out property <float> thumb-viewport-w: thumb.viewport-w;
     out property <float> thumb-entry-width: thumb.entry-width;
-    in-out property <length> vp-x: 0;
-    in-out property <length> vp-y: 0;
 
-    // Zoom and pan as they currently look on screen. In fit mode the image is
-    // drawn at the fit scale, centered, so the stored zoom/pan are stale.
-    pure function effective-zoom() -> float {
-        if (!root.fit-mode || root.image-width <= 0 || root.image-height <= 0) { return root.zoom-percent; }
-        return min(viewport.width / (root.image-width * 1px), viewport.height / (root.image-height * 1px)) * 100;
-    }
-    pure function effective-pan-x() -> length {
-        if (!root.fit-mode) { return root.vp-x; }
-        return (root.image-width * 1px * root.effective-zoom() / 100 - viewport.width) / 2;
-    }
-    pure function effective-pan-y() -> length {
-        if (!root.fit-mode) { return root.vp-y; }
-        return (root.image-height * 1px * root.effective-zoom() / 100 - viewport.height) / 2;
+    // Unified channel/heatmap mutators shared by keyboard shortcuts and sidebar controls.
+    function select-channel-mode(m: ChannelMode) {
+        if (root.channel-mode != m) {
+            root.channel-mode = m;
+            root.request-channel-changed(m);
+        }
     }
 
-    // Zooms by `factor` keeping the image point under (ax, ay) fixed on screen.
-    function zoom-at(factor: float, ax: length, ay: length) {
-        let old-zoom = root.effective-zoom();
-        let old-vx = root.effective-pan-x();
-        let old-vy = root.effective-pan-y();
-        let new-zoom = min(5000.0, max(1.0, old-zoom * factor));
-        let k = new-zoom / old-zoom;
-        root.fit-mode = false;
-        root.vp-x = (old-vx + ax) * k - ax;
-        root.vp-y = (old-vy + ay) * k - ay;
-        root.zoom-percent = new-zoom;
+    function select-heatmap(enabled: bool) {
+        if (root.heatmap-enabled != enabled) {
+            root.heatmap-enabled = enabled;
+            root.request-heatmap-changed(enabled);
+        }
     }
-
-    // Restarts the pan drag from the current pointer so a finger left down
-    // after a pinch doesn't make the image jump.
-    function rebase-drag() {
-        touch.drag-start-x = touch.mouse-x;
-        touch.drag-start-y = touch.mouse-y;
-        touch.vp-start-x = root.vp-x;
-        touch.vp-start-y = root.vp-y;
-    }
-
-    property <float> pinch-start-zoom: 100;
-    property <length> pinch-start-vx: 0;
-    property <length> pinch-start-vy: 0;
-    property <length> pinch-start-cx: 0;
-    property <length> pinch-start-cy: 0;
-
-    // ---- Mouse → image coordinate mapping ----
-    // Compute from root-level properties only (zoom-percent, image dims,
-    // vp-x/y, rotation, flip) to avoid layout loops through img-wrapper/viewport.
-    // In fit mode the effective scale depends on viewport dims, so we only show
-    // coordinates in zoom mode where the math is self-contained.
-    property <float> m-inv-scale: root.fit-mode ? 0 : 100 / max(root.zoom-percent, 0.1);
-    property <length> m-wrap-w: root.image-width * 1px * (root.fit-mode ? 1 : root.zoom-percent / 100);
-    property <length> m-wrap-h: root.image-height * 1px * (root.fit-mode ? 1 : root.zoom-percent / 100);
-    property <length> m-wrap-cx: m-wrap-w / 2;
-    property <length> m-wrap-cy: m-wrap-h / 2;
-    property <length> m-local-x: touch.has-hover ? touch.mouse-x + root.vp-x : 0px;
-    property <length> m-local-y: touch.has-hover ? touch.mouse-y + root.vp-y : 0px;
-    property <length> m-dx: m-local-x - m-wrap-cx;
-    property <length> m-dy: m-local-y - m-wrap-cy;
-    property <angle> m-angle: -root.rotation * 1deg;
-    property <length> m-ux: m-dx * cos(m-angle) - m-dy * sin(m-angle);
-    property <length> m-uy: m-dx * sin(m-angle) + m-dy * cos(m-angle);
-    property <length> m-ux2: root.flip-h ? -m-ux : m-ux;
-    property <length> m-uy2: root.flip-v ? -m-uy : m-uy;
-    property <length> m-orig-x: m-ux2 + m-wrap-cx;
-    property <length> m-orig-y: m-uy2 + m-wrap-cy;
-    property <float> m-pixel-x: m-inv-scale > 0 ? m-orig-x / (1px * (root.zoom-percent / 100)) : -1;
-    property <float> m-pixel-y: m-inv-scale > 0 ? m-orig-y / (1px * (root.zoom-percent / 100)) : -1;
-
-    out property <bool> mouse-in-image: touch.has-hover && !root.fit-mode
-        && root.image-width > 0 && root.image-height > 0
-        && (root.tile-image
-            || (m-pixel-x >= 0 && m-pixel-x < root.image-width
-                && m-pixel-y >= 0 && m-pixel-y < root.image-height));
-    out property <int> mouse-img-x: root.tile-image
-        ? mod(mod(floor(m-pixel-x), max(1, root.image-width)) + root.image-width, max(1, root.image-width))
-        : max(0, min(root.image-width - 1, round(m-pixel-x)));
-    out property <int> mouse-img-y: root.tile-image
-        ? mod(mod(floor(m-pixel-y), max(1, root.image-height)) + root.image-height, max(1, root.image-height))
-        : max(0, min(root.image-height - 1, round(m-pixel-y)));
-
-    // Same mapping for the hover readout, which (unlike the status bar text)
-    // may depend on the viewport size, so it also works while fitted.
-    property <float> h-scale: root.fit-mode
-        ? min(viewport.width / max(root.image-width * 1px, 1px), viewport.height / max(root.image-height * 1px, 1px))
-        : root.zoom-percent / 100;
-    property <length> h-wrap-w: root.fit-mode ? viewport.width : root.image-width * 1px * root.h-scale;
-    property <length> h-wrap-h: root.fit-mode ? viewport.height : root.image-height * 1px * root.h-scale;
-    property <length> h-off-x: (h-wrap-w - root.image-width * 1px * root.h-scale) / 2;
-    property <length> h-off-y: (h-wrap-h - root.image-height * 1px * root.h-scale) / 2;
-    property <length> h-dx: (touch.has-hover ? touch.mouse-x + (root.fit-mode ? 0px : root.vp-x) : 0px) - h-wrap-w / 2;
-    property <length> h-dy: (touch.has-hover ? touch.mouse-y + (root.fit-mode ? 0px : root.vp-y) : 0px) - h-wrap-h / 2;
-    property <length> h-ux: h-dx * cos(m-angle) - h-dy * sin(m-angle);
-    property <length> h-uy: h-dx * sin(m-angle) + h-dy * cos(m-angle);
-    property <float> h-pixel-x: h-scale > 0 ? ((root.flip-h ? -h-ux : h-ux) + h-wrap-w / 2 - h-off-x) / (1px * h-scale) : -1;
-    property <float> h-pixel-y: h-scale > 0 ? ((root.flip-v ? -h-uy : h-uy) + h-wrap-h / 2 - h-off-y) / (1px * h-scale) : -1;
-    property <bool> h-in-image: touch.has-hover && root.image-width > 0 && root.image-height > 0
-        && (root.tile-image
-            ? !root.fit-mode
-            : (h-pixel-x >= 0 && h-pixel-x < root.image-width && h-pixel-y >= 0 && h-pixel-y < root.image-height));
-    property <int> h-img-x: root.tile-image
-        ? mod(mod(floor(h-pixel-x), max(1, root.image-width)) + root.image-width, max(1, root.image-width))
-        : max(0, min(root.image-width - 1, floor(h-pixel-x)));
-    property <int> h-img-y: root.tile-image
-        ? mod(mod(floor(h-pixel-y), max(1, root.image-height)) + root.image-height, max(1, root.image-height))
-        : max(0, min(root.image-height - 1, floor(h-pixel-y)));
-
-    property <bool> scope-color-marker-active: root.mark-current-color
-        && ((root.channel-mode == ChannelMode.histogram && root.histogram-visible)
-            || (root.channel-mode == ChannelMode.vectorscope && root.vectorscope-visible));
-    property <bool> hover-tracking-active: root.show-hover-info || root.scope-color-marker-active;
-    property <string> hover-key: root.hover-tracking-active && root.h-in-image
-        ? root.h-img-x + "," + root.h-img-y
-        : "";
-    changed hover-key => {
-        root.request-hover-info(root.hover-tracking-active && root.h-in-image, root.h-img-x, root.h-img-y);
-    }
-
-    // How the picture is sampled; shared with the GPU renderer so both
-    // agree. Nearest-neighbour is only right while pixels are enlarged (or
-    // 1:1): shrunk images shimmer without smoothing.
-    out property <bool> pixelated-view: root.interpolation-mode != InterpolationMode.regular
-        && img-wrapper.dev-scale >= 1;
-    out property <bool> pixel-grid-view: root.interpolation-mode == InterpolationMode.pixel-perfect-grid
-        && img-wrapper.dev-scale >= 4;
 
     // ---- Callbacks into C++ ----
+    pure callback make-tab-drag-data(int /* pane_id */, int /* tab_idx */) -> data-transfer;
+    callback can-drop-tab(data-transfer) -> bool;
+    callback can-drop-viewport(data-transfer) -> int;
+    callback request-tab-dropped(int /* target_pane */, int /* target_idx */, data-transfer);
+    callback request-viewport-dropped(int /* target_pane */, int /* zone */, data-transfer);
+
+    callback request-pane-focused(int);
+    callback request-pane-view-changed(int, bool, float, float, float);
+    callback request-pane-panorama-dragged(int, float, float);
+    callback request-pane-panorama-zoomed(int, float);
+    callback request-pane-viewport-resized(int, float, float);
+    callback request-pane-hover-info(int, bool, int, int);
+    callback request-pane-status-cursor(int, bool, int, int);
+    callback request-split-view(int /* source_pane_id, -1 for focused */);
+    callback request-close-split(int /* pane_id */);
+    callback request-split-divider-moved(int /* left_pane_idx */, float /* delta_fraction */);
+
     callback request-open();
     callback request-prev();
     callback request-next();
@@ -368,11 +224,11 @@ export component AppWindow inherits Window {
     callback request-rotate-ccw();
     callback request-flip-horz();
     callback request-flip-vert();
+    callback request-reset-view();
     callback request-copy();
     callback request-paste();
     callback request-show-hover-info-changed(bool);
     callback request-mark-current-color-changed(bool);
-    callback request-hover-info(bool, int, int);
     callback request-favorite();
     callback request-filter-favorites(bool);
     callback request-bg-color-changed(BgColorMode);
@@ -380,18 +236,18 @@ export component AppWindow inherits Window {
     callback request-sort-direction-changed(bool);
     callback request-print();
     callback request-open-folder();
-    callback request-new-tab();
-    callback request-tab-clicked(int);
-    callback request-tab-closed(int);
-    callback request-tab-moved(int, int);
+    callback request-open-data-dir();
+    callback request-new-tab(int /* pane_id, -1 for focused */);
+    callback request-tab-clicked(int /* pane_id */, int /* tab_idx */);
+    callback request-tab-closed(int /* pane_id */, int /* tab_idx */);
     callback request-close-current-tab();
     callback request-restore-closed-tab();
-    callback request-cycle-tab(int /* -1 or +1 */);
-    callback request-select-tab(int /* 1-based, 9 = last */);
-    callback request-move-current-tab(int /* -1 or +1 */);
+    callback request-cycle-tab(int);
+    callback request-select-tab(int);
+    callback request-move-current-tab(int);
     callback request-video-toggle-pause();
-    callback request-video-step(int /* -1 or +1 */);
-    callback request-video-seek(float /* seconds */, bool /* final */);
+    callback request-video-step(int);
+    callback request-video-seek(float, bool);
     callback request-video-volume(float);
     callback request-video-volume-committed();
     callback request-video-time-display-toggle();
@@ -408,10 +264,23 @@ export component AppWindow inherits Window {
     callback request-toast-action(int);
     callback request-toast-expired(int);
     callback request-remember-zoom-changed(bool);
+    callback request-find-files-recursively-changed(bool);
     callback request-only-images-changed(bool);
+    callback request-hot-reload-changed(bool);
+    callback request-load-art-files-changed(bool);
+    callback request-show-tabs-changed(bool);
+    callback request-sync-split-view-changed(bool);
+    callback request-panorama-changed(PanoramaMode);
+    callback request-metadata-link-clicked(string);
+    callback request-open-map-attribution();
+    callback request-toggle-slideshow();
+    callback request-toggle-fullscreen();
+    callback request-escape();
+    callback request-interpolation-changed();
+    callback request-tile-toggled();
+
     callback close-settings-popup();
     close-settings-popup => { toolbar.close-settings(); }
-
     changed width => { toolbar.close-settings(); }
     changed height => { toolbar.close-settings(); }
 
@@ -419,12 +288,21 @@ export component AppWindow inherits Window {
 
     key-scope := FocusScope {
         key-pressed(event) => {
+            if (event.text == Key.Escape) { root.request-escape(); return accept; }
+            if (event.text == Key.F11) { root.request-toggle-fullscreen(); return accept; }
+            if (!event.modifiers.control && !event.modifiers.shift && event.text == "f") {
+                root.request-toggle-fullscreen();
+                return accept;
+            }
+            if (event.modifiers.control && (event.text == "\\" || event.text == "|")) {
+                root.request-split-view(-1);
+                return accept;
+            }
             if (event.text == Key.LeftArrow && root.thumb-entries-total > 1) { root.request-prev(); return accept; }
             if (event.text == Key.RightArrow && root.thumb-entries-total > 1) { root.request-next(); return accept; }
             if (event.text == Key.Home && root.thumb-entries-total > 1) { root.request-first(); return accept; }
             if (event.text == Key.End && root.thumb-entries-total > 1) { root.request-last(); return accept; }
-            if (event.text == Key.Escape) { root.fit-mode = true; root.request-fit(); return accept; }
-            if (event.modifiers.control && !event.modifiers.shift && event.text == "t") { root.request-new-tab(); return accept; }
+            if (event.modifiers.control && !event.modifiers.shift && event.text == "t") { root.request-new-tab(-1); return accept; }
             if (event.modifiers.control && !event.modifiers.shift && (event.text == "w" || event.text == Key.F4)) { root.request-close-current-tab(); return accept; }
             if (event.modifiers.control && event.modifiers.shift && (event.text == "t" || event.text == "T")) { root.request-restore-closed-tab(); return accept; }
             if (event.modifiers.control && event.modifiers.shift && (event.text == "w" || event.text == "W")) { root.request-close-current-tab(); return accept; }
@@ -445,32 +323,29 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if (event.modifiers.control && event.text == "p") { root.request-print(); return accept; }
-            if (event.modifiers.control && !event.modifiers.shift && event.text == "f") { root.flip-h = !root.flip-h; return accept; }
-            if (event.modifiers.control && event.modifiers.shift && (event.text == "f" || event.text == "F")) { root.flip-v = !root.flip-v; return accept; }
-            if (event.modifiers.control && event.text == "0") { root.fit-mode = true; root.request-fit(); return accept; }
-            if (event.modifiers.control && event.text == ",") { root.rotation = mod(root.rotation + 270, 360); return accept; }
-            if (event.modifiers.control && event.text == ".") { root.rotation = mod(root.rotation + 90, 360); return accept; }
-            if (event.modifiers.shift && (event.text == "r" || event.text == "R")) { root.rotation = mod(root.rotation + 270, 360); return accept; }
-            if (event.text == "r" || event.text == "R") { root.rotation = mod(root.rotation + 90, 360); return accept; }
+            if (event.modifiers.control && !event.modifiers.shift && event.text == "f") { root.request-flip-horz(); return accept; }
+            if (event.modifiers.control && event.modifiers.shift && (event.text == "f" || event.text == "F")) { root.request-flip-vert(); return accept; }
+            if (event.modifiers.control && event.text == "0") { root.request-fit(); return accept; }
+            if (event.modifiers.control && event.text == ",") { root.request-rotate-ccw(); return accept; }
+            if (event.modifiers.control && event.text == ".") { root.request-rotate-cw(); return accept; }
+            if (event.modifiers.shift && (event.text == "r" || event.text == "R")) { root.request-rotate-ccw(); return accept; }
+            if (event.text == "r" || event.text == "R") { root.request-rotate-cw(); return accept; }
             if (root.video-active && event.text == " ") { root.request-video-toggle-pause(); return accept; }
             if (root.video-active && !event.modifiers.control && event.text == ",") { root.request-video-step(-1); return accept; }
             if (root.video-active && !event.modifiers.control && event.text == ".") { root.request-video-step(1); return accept; }
-            if (event.text == "f") { root.fit-mode = true; root.request-fit(); return accept; }
             if (event.modifiers.control && !event.modifiers.shift && (event.text == "z" || event.text == "Z")) { root.request-undo(); return accept; }
-            // Shift+digit arrives as the shifted symbol on most layouts.
             if (!event.modifiers.control && (event.text == "!" || (event.modifiers.shift && event.text == "1"))) { root.request-rate(1); return accept; }
             if (!event.modifiers.control && (event.text == "@" || (event.modifiers.shift && event.text == "2"))) { root.request-rate(2); return accept; }
             if (!event.modifiers.control && (event.text == "#" || (event.modifiers.shift && event.text == "3"))) { root.request-rate(3); return accept; }
             if (!event.modifiers.control && (event.text == "$" || (event.modifiers.shift && event.text == "4"))) { root.request-rate(4); return accept; }
             if (!event.modifiers.control && (event.text == "%" || (event.modifiers.shift && event.text == "5"))) { root.request-rate(5); return accept; }
-            if (event.text == "1") { root.channel-mode = ChannelMode.rgb; root.request-channel-changed(root.channel-mode); return accept; }
-            if (event.text == "2") { root.channel-mode = ChannelMode.luminance; root.request-channel-changed(root.channel-mode); return accept; }
-            if (event.text == "3") { root.channel-mode = ChannelMode.saturation; root.request-channel-changed(root.channel-mode); return accept; }
-            if (event.text == "4") { root.channel-mode = ChannelMode.sat-hue; root.request-channel-changed(root.channel-mode); return accept; }
-            if (event.text == "5") { root.channel-mode = ChannelMode.adaptive-binary; root.request-channel-changed(root.channel-mode); return accept; }
+            if (event.text == "1") { root.select-channel-mode(ChannelMode.rgb); return accept; }
+            if (event.text == "2") { root.select-channel-mode(ChannelMode.luminance); return accept; }
+            if (event.text == "3") { root.select-channel-mode(ChannelMode.saturation); return accept; }
+            if (event.text == "4") { root.select-channel-mode(ChannelMode.sat-hue); return accept; }
+            if (event.text == "5") { root.select-channel-mode(ChannelMode.adaptive-binary); return accept; }
             if (event.text == "h" || event.text == "H") {
-                root.heatmap-enabled = !root.heatmap-enabled;
-                root.request-heatmap-changed(root.heatmap-enabled);
+                root.select-heatmap(!root.heatmap-enabled);
                 return accept;
             }
             return reject;
@@ -478,7 +353,7 @@ export component AppWindow inherits Window {
     }
 
     HorizontalLayout {
-        Sidebar {
+        if !root.slideshow-active: Sidebar {
             visible: root.sidebar-visible;
             width: root.sidebar-visible ? root.sidebar-width : 0px;
             folder-rows: root.folder-rows;
@@ -487,26 +362,25 @@ export component AppWindow inherits Window {
             active-tab <=> root.sidebar-active-tab;
             metadata-sections: root.metadata-sections;
             encoding: root.current-file-encoding;
+            map-visible: root.location-map-visible;
+            map-loading: root.location-map-loading;
+            map-image: root.location-map-image;
+            map-error: root.location-map-error;
+            metadata-link-clicked(v) => { root.request-metadata-link-clicked(v); }
+            map-attribution-clicked => { root.request-open-map-attribution(); }
             channel-mode: root.channel-mode;
             heatmap-enabled: root.heatmap-enabled;
             tile-image: root.tile-image;
-            tile-enabled: root.gpu-view-available && !root.video-active;
-            tile-toggled => { root.tile-image = !root.tile-image; }
-            channel-mode-changed(m) => {
-                root.channel-mode = m;
-                root.request-channel-changed(m);
-            }
-            heatmap-changed(enabled) => {
-                root.heatmap-enabled = enabled;
-                root.request-heatmap-changed(enabled);
-            }
+            tile-enabled: root.gpu-view-available && root.panorama-mode == PanoramaMode.disabled;
+            tile-toggled => { root.request-tile-toggled(); }
+            channel-mode-changed(m) => { root.select-channel-mode(m); }
+            heatmap-changed(enabled) => { root.select-heatmap(enabled); }
             tab-changed(i) => { root.request-sidebar-tab-changed(i); }
         }
 
-        sidebar-resize := Rectangle {
+        if !root.slideshow-active: sidebar-resize := Rectangle {
             visible: root.sidebar-visible;
             width: 0px;
-
             Rectangle {
                 x: -Metrics.border-width;
                 width: Metrics.border-width;
@@ -519,16 +393,26 @@ export component AppWindow inherits Window {
 
         VerticalLayout {
             toolbar := Toolbar {
+                visible: !root.slideshow-active;
+                height: root.slideshow-active ? 0px : Metrics.toolbar-height;
                 current-filename: root.current-filename;
                 is-favorited: root.is-favorited;
                 filter-favorites: root.filter-favorites;
+                panorama-mode: root.panorama-mode;
+                panorama-enabled: root.panorama-enabled;
                 dark-mode: root.dark-mode;
                 bg-color-mode: root.bg-color-mode;
                 interpolation-mode: root.interpolation-mode;
                 show-hover-info: root.show-hover-info;
+                load-art-files: root.load-art-files;
                 remember-zoom: root.remember-zoom;
+                find-recursive: root.find-files-recursively;
                 only-images: root.only-images;
+                hot-reload: root.hot-reload;
+                show-tabs: root.show-tabs;
+                sync-split-view: root.sync-split-view;
                 open-clicked => { root.request-open(); }
+                panorama-selected(m) => { root.request-panorama-changed(m); }
                 filter-favorites-clicked => {
                     root.filter-favorites = !root.filter-favorites;
                     root.request-filter-favorites(root.filter-favorites);
@@ -537,294 +421,134 @@ export component AppWindow inherits Window {
                 favorite-clicked => { root.request-favorite(); }
                 print-clicked => { root.request-print(); }
                 open-folder-clicked => { root.request-open-folder(); }
+                open-data-dir-clicked => { root.request-open-data-dir(); }
                 dark-mode-toggled => {
                     root.dark-mode = !root.dark-mode;
                     root.request-dark-mode-changed(root.dark-mode);
+                }
+                show-tabs-toggled => {
+                    root.show-tabs = !root.show-tabs;
+                    root.request-show-tabs-changed(root.show-tabs);
                 }
                 remember-zoom-toggled => {
                     root.remember-zoom = !root.remember-zoom;
                     root.request-remember-zoom-changed(root.remember-zoom);
                 }
+                find-recursive-toggled => {
+                    root.find-files-recursively = !root.find-files-recursively;
+                    root.request-find-files-recursively-changed(root.find-files-recursively);
+                }
                 only-images-toggled => {
                     root.only-images = !root.only-images;
                     root.request-only-images-changed(root.only-images);
                 }
+                hot-reload-toggled => {
+                    root.hot-reload = !root.hot-reload;
+                    root.request-hot-reload-changed(root.hot-reload);
+                }
                 bg-color-changed => {
-                // Explicit cycle (Slint enums don't support arithmetic), so
-                // adding a mode to BgColorMode in theme.slint is a visible,
-                // one-line change here instead of a `% 3` that silently
-                // stays wrong.
-                root.bg-color-mode = root.bg-color-mode == BgColorMode.black ? BgColorMode.white
+                    root.bg-color-mode = root.bg-color-mode == BgColorMode.black ? BgColorMode.white
                         : root.bg-color-mode == BgColorMode.white ? BgColorMode.checkerboard
                         : BgColorMode.black;
                     root.request-bg-color-changed(root.bg-color-mode);
+                }
+                load-art-files-toggled => {
+                    root.load-art-files = !root.load-art-files;
+                    root.request-load-art-files-changed(root.load-art-files);
                 }
                 show-hover-info-toggled => {
                     root.show-hover-info = !root.show-hover-info;
                     root.request-show-hover-info-changed(root.show-hover-info);
                 }
-                interpolation-changed => {
-                    root.interpolation-mode = root.interpolation-mode == InterpolationMode.regular ? InterpolationMode.pixel-perfect
-                        : root.interpolation-mode == InterpolationMode.pixel-perfect ? InterpolationMode.pixel-perfect-grid
-                        : InterpolationMode.regular;
+                sync-split-view-toggled => {
+                    root.sync-split-view = !root.sync-split-view;
+                    root.request-sync-split-view-changed(root.sync-split-view);
                 }
+                interpolation-changed => { root.request-interpolation-changed(); }
             }
 
-            TabBar {
-                tabs: root.tabs;
-                tab-clicked(i) => { root.request-tab-clicked(i); }
-                tab-closed(i) => { root.request-tab-closed(i); }
-                tab-moved(from, to) => { root.request-tab-moved(from, to); }
-                new-tab-clicked => { root.request-new-tab(); }
-            }
-
-            // ---- Viewport: manual pan + scroll-wheel zoom ----
-        viewport := Rectangle {
+            // ---- Multi-split pane host + shared floating FilterPanel ----
+            split-host := Rectangle {
                 vertical-stretch: 1;
-                background: root.bg-color-mode == BgColorMode.black ? #000000
-                    : root.bg-color-mode == BgColorMode.white ? #ffffff
-                    : Palette.bg-viewport;
                 clip: true;
 
-                // Not a DropArea: Slint's winit backend never delivers OS
-                // drag-and-drop, so DropArea can't work here (see README
-                // Limitations). Children are unchanged; this is just a plain
-                // container.
-                drop := Rectangle {
-                    width: 100%;
-                    height: 100%;
-
-                    // The shadow is only worth drawing while the image's edges can be on
-                    // screen (and never when the image repeats, as it has no edges). Once zoomed far past the viewport, this rectangle is
-                    // hundreds of thousands of pixels wide and its blur is very
-                    // expensive (and invisible), which made deep zoom laggy.
-                    if !root.fit-mode && !root.image-loading && !root.tile-image
-                        && max(root.image-width, root.image-height) * 1px * root.zoom-percent / 100
-                        <= 3 * max(viewport.width, viewport.height): Rectangle {
-                        // Image shadow (on child because rotation doesn't apply to shadows)
-                        x: -root.vp-x;
-                        y: -root.vp-y;
-                        width: root.image-width * 1px * root.zoom-percent / 100;
-                        height: root.image-height * 1px * root.zoom-percent / 100;
-                        transform-rotation: root.rotation * 1deg;
-                        transform-origin: { x: self.width / 2, y: self.height / 2 };
-                        transform-scale-x: root.flip-h ? -100% : 100%;
-                        transform-scale-y: root.flip-v ? -100% : 100%;
-
-                        Rectangle {
-                            width: 100%;
-                            height: 100%;
-                            drop-shadow-blur: 6px;
-                            drop-shadow-color: #0000002A;
-                            drop-shadow-offset-y: 2px;
-                        }
-                    }
-
-                    img-wrapper := Rectangle {
-                        x: -root.vp-x;
-                        y: -root.vp-y;
-                        width: root.fit-mode ? parent.width : root.image-width * 1px * root.zoom-percent / 100;
-                        height: root.fit-mode ? parent.height : root.image-height * 1px * root.zoom-percent / 100;
-                        transform-rotation: root.rotation * 1deg;
-                        transform-origin: { x: self.width / 2, y: self.height / 2 };
-                        transform-scale-x: root.flip-h ? -100% : 100%;
-                        transform-scale-y: root.flip-v ? -100% : 100%;
-                        clip: true;
-
-                        // ImageFit.contain rect — checkerboard must match this, not the
-                    // wrapper (wrapper is the full viewport while in fit mode).
-                    property <float> img-scale: (root.image-width <= 0 || root.image-height <= 0) ? 0
-                            : min(self.width / max(root.image-width * 1px, 1px),
-                              self.height / max(root.image-height * 1px, 1px));
-                        property <length> img-w: root.image-width * 1px * self.img-scale;
-                        property <length> img-h: root.image-height * 1px * self.img-scale;
-                    // Device pixels drawn per image pixel (1phx is one physical pixel).
-                    property <float> dev-scale: self.img-scale * (1px / 1phx);
-
-                        if root.has-transparency && !root.image-loading && !root.tile-image: Rectangle {
-                            x: (img-wrapper.width - img-wrapper.img-w) / 2;
-                            y: (img-wrapper.height - img-wrapper.img-h) / 2;
-                            width: img-wrapper.img-w;
-                            height: img-wrapper.img-h;
-                            background: root.bg-color-mode == BgColorMode.black ? #000000
-                                : root.bg-color-mode == BgColorMode.white ? #ffffff
-                                : Palette.bg-viewport;
-                        }
-
-                        if root.has-transparency && !root.image-loading && !root.tile-image && root.bg-color-mode == BgColorMode.checkerboard: Rectangle {
-                            x: (img-wrapper.width - img-wrapper.img-w) / 2;
-                            y: (img-wrapper.height - img-wrapper.img-h) / 2;
-                            width: img-wrapper.img-w;
-                            height: img-wrapper.img-h;
-                            clip: true;
-
-                            Image {
-                                source: root.checkerboard-image;
-                                width: root.checkerboard-image.width * root.checker-cell;
-                                height: root.checkerboard-image.height * root.checker-cell;
-                                image-fit: ImageFit.fill;
-                                image-rendering: ImageRendering.pixelated;
-                            }
-                        }
-
-                        // Pictures from the GPU renderer are sampled as it sets them up
-                    // (same rule as pixelated-view); this applies to plain images such
-                    // as video frames.
-                        img := Image {
-                            source: root.current-image;
-                            image-fit: ImageFit.contain;
-                            image-rendering: root.pixelated-view ? ImageRendering.pixelated : ImageRendering.smooth;
-                            width: 100%;
-                            height: 100%;
-                            visible: !root.tile-image || root.video-active;
-                        }
-
-                        if root.pixel-grid-view && !root.tile-image: PixelGrid {
-                            x: (img-wrapper.width - img-wrapper.img-w) / 2;
-                            y: (img-wrapper.height - img-wrapper.img-h) / 2;
-                            width: img-wrapper.img-w;
-                            height: img-wrapper.img-h;
-                            cell: img-wrapper.img-scale * 1px;
-                            pan-x: root.vp-x;
-                            pan-y: root.vp-y;
-                            wrap-w: img-wrapper.width;
-                            wrap-h: img-wrapper.height;
-                            view-w: viewport.width;
-                            view-h: viewport.height;
-                            transposed: mod(root.rotation, 180) != 0;
-                        }
-                    }
-
-                    // Image repeated over the whole viewport, drawn by the GPU already
-                    // positioned, rotated and sampled.
-                    if root.tile-image && !root.video-active && !root.image-loading
-                        && root.has-transparency && root.bg-color-mode == BgColorMode.checkerboard: Image {
-                        source: root.checkerboard-image;
-                        width: root.checkerboard-image.width * root.checker-cell;
-                        height: root.checkerboard-image.height * root.checker-cell;
-                        image-fit: ImageFit.fill;
-                        image-rendering: ImageRendering.pixelated;
-                    }
-
-                    if root.tile-image && !root.video-active && !root.image-loading: Image {
-                        source: root.tiled-image;
-                        width: 100%;
-                        height: 100%;
-                        image-fit: ImageFit.fill;
-                        image-rendering: ImageRendering.pixelated;
-                    }
-
-                    pinch := ScaleRotateGestureHandler {
-                        width: 100%;
-                        height: 100%;
-                        enabled: root.image-width > 0 && root.image-height > 0;
-
-                        started => {
-                            root.pinch-start-zoom = root.effective-zoom();
-                            root.pinch-start-vx = root.effective-pan-x();
-                            root.pinch-start-vy = root.effective-pan-y();
-                            root.pinch-start-cx = self.center.x;
-                            root.pinch-start-cy = self.center.y;
-                        }
-
-                        updated => {
-                            // Zoom about where the fingers started, then follow the
-                            // fingers' midpoint so a two-finger drag also pans.
-                            let new-zoom = min(5000.0, max(1.0, root.pinch-start-zoom * self.scale));
-                            let k = new-zoom / root.pinch-start-zoom;
-                            root.fit-mode = false;
-                            root.vp-x = (root.pinch-start-vx + root.pinch-start-cx) * k - self.center.x;
-                            root.vp-y = (root.pinch-start-vy + root.pinch-start-cy) * k - self.center.y;
-                            root.zoom-percent = new-zoom;
-                        }
-
-                        ended => { root.rebase-drag(); }
-                        cancelled => { root.rebase-drag(); }
-
-                        touch := TouchArea {
-                            width: 100%;
-                            height: 100%;
-                            mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
-
-                            property <length> drag-start-x: 0;
-                            property <length> drag-start-y: 0;
-                            property <length> vp-start-x: 0;
-                            property <length> vp-start-y: 0;
-
-                            pointer-event(e) => {
-                                if (e.kind == PointerEventKind.down) {
-                                    root.rebase-drag();
-                                } else if (e.kind == PointerEventKind.move && self.pressed && !pinch.active) {
-                                    root.vp-x = self.vp-start-x - (self.mouse-x - self.drag-start-x);
-                                    root.vp-y = self.vp-start-y - (self.mouse-y - self.drag-start-y);
-                                }
-                            }
-
-                            scroll-event(e) => {
-                                if (e.delta-y == 0) { return reject; }
-                                if (root.image-width == 0 || root.image-height == 0) { return reject; }
-                                root.zoom-at(e.delta-y > 0 ? 1.1 : (1.0 / 1.1), self.mouse-x, self.mouse-y);
-                                return accept;
-                            }
-                        }
-                    }
-                }
-
-                ViewportLegend {
-                    visible: root.heatmap-enabled;
-                    x: Metrics.spacing-md;
-                    y: parent.height - self.height - Metrics.spacing-md;
-                }
-
-                if root.show-hover-info && root.hover-info-text != "": Rectangle {
-                    x: 0px;
+                for pane[p] in root.panes: ViewportPane {
+                    x: pane.x-fraction * parent.width;
                     y: 0px;
-                    width: hover-text.preferred-width + 12px;
-                    height: hover-text.preferred-height + 6px;
-                    background: #000000a8;
+                    width: pane.width-fraction * parent.width;
+                    height: parent.height;
+                    pane: pane;
+                    pane-count: root.panes.length;
+                    can-split: root.can-split;
+                    show-tabs: root.show-tabs;
+                    chrome-hidden: root.slideshow-active;
+                    bg-color-mode: root.bg-color-mode;
+                    interpolation-mode: root.interpolation-mode;
+                    tile-image: root.tile-image;
+                    show-hover-info: root.show-hover-info;
+                    mark-current-color <=> root.mark-current-color;
+                    make-tab-drag-data(pid, tid) => { root.make-tab-drag-data(pid, tid) }
+                    can-drop-tab(d) => { root.can-drop-tab(d) }
+                    can-drop-viewport(d) => { root.can-drop-viewport(d) }
+                    tab-dropped(pid, idx, d) => { root.request-tab-dropped(pid, idx, d); }
+                    viewport-dropped(pid, zone, d) => { root.request-viewport-dropped(pid, zone, d); }
+                    pane-focused(pid) => { root.request-pane-focused(pid); }
+                    tab-clicked(pid, idx) => { root.request-tab-clicked(pid, idx); }
+                    tab-closed(pid, idx) => { root.request-tab-closed(pid, idx); }
+                    new-tab-clicked(pid) => { root.request-new-tab(pid); }
+                    split-clicked(pid) => { root.request-split-view(pid); }
+                    close-split-clicked(pid) => { root.request-close-split(pid); }
+                    view-changed(pid, fit, zoom, vx, vy) => { root.request-pane-view-changed(pid, fit, zoom, vx, vy); }
+                    panorama-dragged(pid, dx, dy) => { root.request-pane-panorama-dragged(pid, dx, dy); }
+                    panorama-zoomed(pid, factor) => { root.request-pane-panorama-zoomed(pid, factor); }
+                    viewport-resized(pid, w, h) => { root.request-pane-viewport-resized(pid, w, h); }
+                    hover-info-changed(pid, inside, x, y) => { root.request-pane-hover-info(pid, inside, x, y); }
+                    status-cursor-changed(pid, inside, x, y) => { root.request-pane-status-cursor(pid, inside, x, y); }
+                    mark-current-color-changed(c) => { root.request-mark-current-color-changed(c); }
+                }
 
-                    hover-text := Text {
-                        x: 6px;
-                        y: 3px;
-                        text: root.hover-info-text;
-                        color: #ffffff;
-                        font-family: "IBM Plex Mono";
-                        font-size: Metrics.font-size-sm;
+                // Draggable split dividers between adjacent panes.
+                for pane[p] in root.panes: Rectangle {
+                    visible: !root.slideshow-active && p < root.panes.length - 1;
+                    x: (pane.x-fraction + pane.width-fraction) * parent.width - 3px;
+                    y: 0px;
+                    width: 6px;
+                    height: parent.height;
+
+                    div-touch := TouchArea {
+                        mouse-cursor: MouseCursor.col-resize;
+                        property <bool> dragging: false;
+                        property <length> last-abs-x: 0px;
+
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.down) {
+                                self.dragging = true;
+                                self.last-abs-x = self.absolute-position.x + self.mouse-x;
+                            } else if (e.kind == PointerEventKind.move && self.dragging) {
+                                let abs-x = self.absolute-position.x + self.mouse-x;
+                                let delta = (abs-x - self.last-abs-x) / max(split-host.width, 1px);
+                                self.last-abs-x = abs-x;
+                                if (delta != 0) {
+                                    root.request-split-divider-moved(p, delta);
+                                }
+                            } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                                self.dragging = false;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        x: 2.5px;
+                        width: Metrics.border-width;
+                        height: parent.height;
+                        background: div-touch.pressed ? Palette.accent
+                            : div-touch.has-hover ? Palette.border-strong
+                            : Palette.border;
                     }
                 }
 
-                HistogramOverlay {
-                    active: root.channel-mode == ChannelMode.histogram && root.histogram-visible;
-                    x: Metrics.spacing-md;
-                    y: Metrics.spacing-md + (root.show-hover-info ? 24px : 0px);
-                    path-r: root.histogram-path-r;
-                    path-g: root.histogram-path-g;
-                    path-b: root.histogram-path-b;
-                    path-k: root.histogram-path-k;
-                    label-r-text: root.histogram-label-r-text;
-                    label-g-text: root.histogram-label-g-text;
-                    label-b-text: root.histogram-label-b-text;
-                    label-k-text: root.histogram-label-k-text;
-                    mark-current-color <=> root.mark-current-color;
-                    marker-visible: root.histogram-marker-visible;
-                    marker-x: root.histogram-marker-x;
-                    marker-y: root.histogram-marker-y;
-                    mark-current-color-changed(c) => { root.request-mark-current-color-changed(c); }
-                }
-
-                VectorscopeOverlay {
-                    active: root.channel-mode == ChannelMode.vectorscope && root.vectorscope-visible;
-                    x: Metrics.spacing-md;
-                    y: Metrics.spacing-md + (root.show-hover-info ? 24px : 0px);
-                    plot: root.vectorscope-plot;
-                    mark-current-color <=> root.mark-current-color;
-                    marker-visible: root.vectorscope-marker-visible;
-                    marker-x: root.vectorscope-marker-x;
-                    marker-y: root.vectorscope-marker-y;
-                    mark-current-color-changed(c) => { root.request-mark-current-color-changed(c); }
-                }
-
-                FilterPanel {
+                // Single shared FilterPanel floating across all split panes.
+                if !root.slideshow-active: FilterPanel {
                     width: parent.width;
                     height: parent.height;
                     visible: root.channel-mode == ChannelMode.high-pass || root.channel-mode == ChannelMode.dog
@@ -840,20 +564,9 @@ export component AppWindow inherits Window {
                     params-changed => { root.request-filter-params-changed(); }
                     committed => { root.request-filter-params-committed(); }
                 }
-
-                loading-overlay := Rectangle {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    visible: root.image-loading || root.viewport-message != "";
-                    Text {
-                        text: root.image-loading ? @tr("Loading image...") : root.viewport-message;
-                        color: Palette.fg-muted;
-                        font-size: Metrics.font-size-md;
-                    }
-                }
             }
 
-            VideoControls {
+            if !root.slideshow-active: VideoControls {
                 shown: root.video-active;
                 playing: root.video-playing;
                 has-audio: root.video-has-audio;
@@ -874,19 +587,18 @@ export component AppWindow inherits Window {
             }
 
             thumb := Thumbstrip {
-                shown: root.thumbstrip-visible;
+                shown: !root.slideshow-active && root.thumbstrip-visible;
                 entries: root.thumbnails;
                 entries-offset: root.thumb-entries-offset;
                 entries-total: root.thumb-entries-total;
                 current-index: root.thumb-current-index;
                 strip-height <=> root.thumbstrip-height;
-            // entry-width is derived from the strip height (see thumbstrip.slint).
-            entry-clicked(i) => { root.request-thumb-clicked(i); }
+                entry-clicked(i) => { root.request-thumb-clicked(i); }
                 scrolled(vx, vw) => { root.request-thumbstrip-scrolled(vx, vw); }
                 resize-finished => { root.request-thumbstrip-height-changed(); }
             }
 
-            StatusBar {
+            if !root.slideshow-active: StatusBar {
                 file-index: root.thumb-current-index;
                 total-files: root.thumb-entries-total;
                 image-width: root.image-width;
@@ -896,6 +608,7 @@ export component AppWindow inherits Window {
                 thumbstrip-visible: root.thumbstrip-visible;
                 sort-option: root.sort-option;
                 sort-descending: root.sort-descending;
+                slideshow-active: root.slideshow-active;
                 flip-h: root.flip-h;
                 flip-v: root.flip-v;
                 fit-mode: root.fit-mode;
@@ -911,14 +624,9 @@ export component AppWindow inherits Window {
                     root.request-thumbstrip-toggled(root.thumbstrip-visible);
                 }
                 sort-clicked => {
-                    // Explicit cycle (Slint enums don't support arithmetic), so
-                    // adding an option to SortOption in theme.slint is a
-                    // visible, one-line change here instead of a `% 3` that
-                    // silently stays wrong. Cycle order is name -> date
-                    // modified -> size, matching the alpha/clock/storage
-                    // icons left-to-right as they'd read on the button.
                     root.sort-option = root.sort-option == SortOption.name ? SortOption.mtime
                         : root.sort-option == SortOption.mtime ? SortOption.size
+                        : root.sort-option == SortOption.size ? SortOption.random
                         : SortOption.name;
                     root.request-sort-changed(root.sort-option);
                 }
@@ -926,25 +634,50 @@ export component AppWindow inherits Window {
                     root.sort-descending = !root.sort-descending;
                     root.request-sort-direction-changed(root.sort-descending);
                 }
-                rotate-cw => { root.rotation = mod(root.rotation + 90, 360); }
-                rotate-ccw => { root.rotation = mod(root.rotation + 270, 360); }
-                flip-horz => { root.flip-h = !root.flip-h; }
-                flip-vert => { root.flip-v = !root.flip-v; }
+                slideshow-clicked => { root.request-toggle-slideshow(); }
+                rotate-cw => { root.request-rotate-cw(); }
+                rotate-ccw => { root.request-rotate-ccw(); }
+                flip-horz => { root.request-flip-horz(); }
+                flip-vert => { root.request-flip-vert(); }
                 prev-clicked => { root.request-prev(); }
                 next-clicked => { root.request-next(); }
-                fit-clicked => { root.fit-mode = true; root.request-fit(); }
-                zoom-100-clicked => { root.fit-mode = false; root.request-zoom-100(); }
-                reset-view-clicked => { root.rotation = 0; root.flip-h = false; root.flip-v = false; }
+                fit-clicked => { root.request-fit(); }
+                zoom-100-clicked => { root.request-zoom-100(); }
+                reset-view-clicked => { root.request-reset-view(); }
             }
         }
     }
 
-    // Sidebar drag zone, on the sidebar side of the dividing line. It lives at
-    // window level and stays put while a drag is in progress, so the pointer
-    // position is always measured against a fixed origin and the edge follows
-    // the cursor even when frames lag behind.
+    // ---- Fullscreen Slideshow overlay (Ken Burns slow zoom-out + crossfade) ----
+    if root.slideshow-active: Rectangle {
+        x: 0px;
+        y: 0px;
+        background: #000000;
+        clip: true;
+
+        if root.slideshow-fade < 0.999: Image {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: parent.width * root.slideshow-prev-zoom;
+            height: parent.height * root.slideshow-prev-zoom;
+            source: root.slideshow-prev-image;
+            image-fit: ImageFit.contain;
+            opacity: max(0.0, 1.0 - root.slideshow-fade);
+        }
+
+        Image {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: parent.width * root.slideshow-zoom;
+            height: parent.height * root.slideshow-zoom;
+            source: root.slideshow-current-image;
+            image-fit: ImageFit.contain;
+            opacity: max(0.0, min(1.0, root.slideshow-fade));
+        }
+    }
+
     sidebar-grab := TouchArea {
-        visible: root.sidebar-visible;
+        visible: !root.slideshow-active && root.sidebar-visible;
         x: self.dragging ? self.origin-x : root.sidebar-width - Metrics.spacing-sm;
         y: 0px;
         width: Metrics.spacing-sm;
@@ -977,7 +710,7 @@ export component AppWindow inherits Window {
         x: 0px;
         y: 0px;
         width: root.width;
-        height: root.height - Metrics.statusbar-height;
+        height: root.height - (root.slideshow-active ? 0px : Metrics.statusbar-height);
         toasts: root.toasts;
         action(id) => { root.request-toast-action(id); }
         expired(id) => { root.request-toast-expired(id); }

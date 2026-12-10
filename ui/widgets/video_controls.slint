@@ -138,8 +138,6 @@ export component VideoControls inherits Rectangle {
                     width: 20px;
                     height: 20px;
                     colorize: Palette.fg-primary;
-                    vertical-alignment: center;
-                    horizontal-alignment: center;
                 }
                 if root.playing : HorizontalLayout {
                     alignment: center;
@@ -212,7 +210,6 @@ export component VideoControls inherits Rectangle {
                 alignment: center;
                 SquareSlider {
                     width: 96px;
-                    maximum: 1;
                     value: root.volume;
                     changed(v) => { root.volume-changed(v, false); }
                     released(v) => { root.volume-changed(v, true); }

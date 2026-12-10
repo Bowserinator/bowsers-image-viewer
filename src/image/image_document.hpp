@@ -25,6 +25,9 @@ public:
 
     [[nodiscard]] int height() const noexcept { return m_original->height; }
 
+    // True when the pixels are a smaller version of the file's image.
+    [[nodiscard]] bool downscaled() const noexcept { return m_original->downscaled; }
+
     // Pixel-perfect interpolation for small images
     [[nodiscard]] bool should_use_nearest_neighbor() const;
 

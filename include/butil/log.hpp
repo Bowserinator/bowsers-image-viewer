@@ -10,6 +10,10 @@
 
 #include "color.hpp"
 
+#ifdef ERROR
+#undef ERROR
+#endif
+
 namespace butil {
 
 enum class Priority { DEBUG, INFO, WARN, ERROR, CRITICAL };

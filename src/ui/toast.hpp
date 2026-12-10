@@ -9,7 +9,7 @@
 
 namespace biv {
 
-enum class ToastKind : int { Info, Success, Error };
+enum class ToastKind : int { Info, Success, Error, Warning };
 
 // Short-lived notifications shown in the window's bottom-right corner.
 class ToastQueue {
