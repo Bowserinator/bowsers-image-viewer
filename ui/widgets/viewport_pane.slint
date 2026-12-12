@@ -13,6 +13,7 @@ import { TabBar, TabEntry } from "tabbar.slint";
 import { ViewportLegend } from "viewport_legend.slint";
 import { HistogramOverlay } from "histogram_overlay.slint";
 import { VectorscopeOverlay } from "vectorscope_overlay.slint";
+import { CropOverlay } from "crop_overlay.slint";
 
 export struct PaneState {
     id: int,
@@ -111,6 +112,12 @@ export component ViewportPane inherits Rectangle {
     in property <bool> tile-image: false;
     in property <bool> show-hover-info: false;
     in-out property <bool> mark-current-color: false;
+    in property <bool> crop-active: false;
+    in property <bool> shift-held: false;
+    in-out property <float> crop-x: 0;
+    in-out property <float> crop-y: 0;
+    in-out property <float> crop-w: 1;
+    in-out property <float> crop-h: 1;
 
     pure callback make-tab-drag-data(int, int) -> data-transfer;
     callback can-drop-tab(data-transfer) -> bool;
@@ -132,6 +139,7 @@ export component ViewportPane inherits Rectangle {
     callback hover-info-changed(int /* pane_id */, bool /* inside */, int /* x */, int /* y */);
     callback status-cursor-changed(int /* pane_id */, bool /* inside */, int /* x */, int /* y */);
     callback mark-current-color-changed(bool);
+    callback crop-changed(float, float, float, float);
 
     property <bool> is-panorama: root.pane.panorama-mode != PanoramaMode.disabled;
     property <int> drop-kind: 0;   // 0=none, 1=external, 2=tab
@@ -471,6 +479,24 @@ export component ViewportPane inherits Rectangle {
                     background: Palette.accent.transparentize(0.80);
                     border-width: 2px;
                     border-color: Palette.accent;
+                }
+
+                if !root.chrome-hidden && root.crop-active && root.pane.focused && !root.is-panorama
+                    && !root.pane.image-loading && root.pane.image-width > 0 && root.pane.image-height > 0: CropOverlay {
+                    width: parent.width;
+                    height: parent.height;
+                    img-x: img-wrapper.x + (img-wrapper.width - img-wrapper.img-w) / 2;
+                    img-y: img-wrapper.y + (img-wrapper.height - img-wrapper.img-h) / 2;
+                    img-w: img-wrapper.img-w;
+                    img-h: img-wrapper.img-h;
+                    pixel-width: root.pane.image-width;
+                    pixel-height: root.pane.image-height;
+                    shift-held: root.shift-held;
+                    crop-x <=> root.crop-x;
+                    crop-y <=> root.crop-y;
+                    crop-w <=> root.crop-w;
+                    crop-h <=> root.crop-h;
+                    crop-changed(cx, cy, cw, ch) => { root.crop-changed(cx, cy, cw, ch); }
                 }
             }
 

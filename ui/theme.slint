@@ -32,6 +32,23 @@ export enum PanoramaMode {
     globe-web-mercator,
 }
 
+export enum EditTool {
+    none,
+    crop,
+    brightness-contrast,
+    hsv,
+    curves,
+    levels,
+    color-balance,
+    vibrance,
+}
+
+export enum EditColorSpace {
+    rgb,
+    hcl,
+    hsv,
+}
+
 export global Palette {
     in-out property <bool> dark-mode: true;
 

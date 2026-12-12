@@ -43,6 +43,13 @@ constexpr std::int32_t kThumbPriorityAdjacent = 5;
 constexpr std::int32_t kThumbPriorityVisible  = 10;
 constexpr float kMIN_PANE_FRACTION            = 0.15f;
 constexpr float kPANO_DRAG_SENSITIVITY        = 0.006f;
+constexpr float kCURVE_VIEW_W                 = 210.0f;
+constexpr float kCURVE_VIEW_H                 = 164.0f;
+constexpr float kLEVELS_HIST_W                = 210.0f;
+constexpr float kLEVELS_HIST_H                = 76.0f;
+constexpr float kCURVE_HIT_RADIUS             = 0.055f;
+constexpr float kCURVE_MIN_X_GAP              = 0.01f;
+constexpr float kMIN_CROP_SIZE                = 0.02f;
 
 channel::Mode to_channel_mode(ChannelMode m) {
     switch (m) {
@@ -287,6 +294,100 @@ std::int64_t mtime_of_source(const ImageSource& src) {
     return 0;
 }
 
+edit::ColorSpace to_edit_color_space(EditColorSpace space) {
+    switch (space) {
+        case EditColorSpace::Hcl: return edit::ColorSpace::Hcl;
+        case EditColorSpace::Hsv: return edit::ColorSpace::Hsv;
+        case EditColorSpace::Rgb:
+        default: return edit::ColorSpace::Rgb;
+    }
+}
+
+EditParams default_edit_params(int img_w, int img_h) {
+    EditParams p{};
+    p.crop_x             = 0.0f;
+    p.crop_y             = 0.0f;
+    p.crop_w             = 1.0f;
+    p.crop_h             = 1.0f;
+    p.crop_px_w          = std::max(0, img_w);
+    p.crop_px_h          = std::max(0, img_h);
+    p.brightness         = 0.0f;
+    p.gamma              = 1.0f;
+    p.contrast           = 0.0f;
+    p.hsv_hue            = 0.0f;
+    p.hsv_saturation     = 0.0f;
+    p.hsv_value          = 0.0f;
+    p.curves_space       = EditColorSpace::Rgb;
+    p.curves_channel     = 0;
+    p.levels_space       = EditColorSpace::Rgb;
+    p.levels_channel     = 0;
+    p.levels_in_black    = 0.0f;
+    p.levels_gamma       = 1.0f;
+    p.levels_in_white    = 1.0f;
+    p.levels_out_black   = 0.0f;
+    p.levels_out_white   = 1.0f;
+    p.cb_red             = 0.0f;
+    p.cb_green           = 0.0f;
+    p.cb_blue            = 0.0f;
+    p.cb_preserve_luma   = true;
+    p.vibrance           = 0.0f;
+    p.vibrance_saturation = 0.0f;
+    return p;
+}
+
+bool paths_refer_to_same_file(const std::filesystem::path& a, const std::filesystem::path& b) {
+    if (a.empty() || b.empty())
+        return false;
+    std::error_code ec;
+    if (std::filesystem::exists(a, ec) && !ec && std::filesystem::exists(b, ec) && !ec) {
+        if (std::filesystem::equivalent(a, b, ec) && !ec)
+            return true;
+    }
+    const auto ca = std::filesystem::weakly_canonical(a, ec);
+    const auto cb = std::filesystem::weakly_canonical(b, ec);
+    if (!ec && !ca.empty() && !cb.empty()) {
+#ifdef _WIN32
+        return butil::lower(path_to_utf8(ca)) == butil::lower(path_to_utf8(cb));
+#else
+        return ca == cb;
+#endif
+    }
+#ifdef _WIN32
+    return butil::lower(path_to_utf8(a.lexically_normal())) == butil::lower(path_to_utf8(b.lexically_normal()));
+#else
+    return a.lexically_normal() == b.lexically_normal();
+#endif
+}
+
+std::filesystem::path suggested_save_copy_path(
+    const ImageSource& src, const std::filesystem::path& fallback_dir) {
+    std::filesystem::path dir = fallback_dir;
+    std::string stem          = "image";
+    std::string ext           = ".png";
+
+    if (const auto* f = std::get_if<FileSource>(&src)) {
+        if (!f->path.parent_path().empty())
+            dir = f->path.parent_path();
+        if (!f->path.stem().empty())
+            stem = path_to_utf8(f->path.stem());
+        const auto lower_ext = butil::lower(path_to_utf8(f->path.extension()));
+        if (encode::is_writable_extension(lower_ext))
+            ext = lower_ext;
+    } else if (const auto* a = std::get_if<ArchiveSource>(&src)) {
+        if (!a->archive_path.parent_path().empty())
+            dir = a->archive_path.parent_path();
+        const auto entry_path = std::filesystem::path(a->entry_name);
+        if (!entry_path.stem().empty())
+            stem = path_to_utf8(entry_path.stem());
+        const auto lower_ext = butil::lower(path_to_utf8(entry_path.extension()));
+        if (encode::is_writable_extension(lower_ext))
+            ext = lower_ext;
+    }
+
+    const auto filename = path_from_utf8(stem + "_copy" + ext);
+    return dir.empty() ? filename : (dir / filename);
+}
+
 }  // namespace
 
 AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_window(std::move(window)) {
@@ -335,6 +436,8 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
                 }
             },
             .availability = [this](bool ok) {
+                if (!ok)
+                    m_edits_on_cpu = true;
                 m_window->set_gpu_view_available(ok);
                 update_panorama_availability();
                 if (!ok) {
@@ -343,16 +446,37 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
                         pane.pano_cam = {};
                         pane.ui.panorama_mode = PanoramaMode::Disabled;
                         if (pane.doc && !m_video->active()) {
-                            pane.ui.current_image = to_slint_image(pane.doc->pixels());
+                            const auto& actions = edit_history(pane).actions();
+                            const auto preview  = active_edit_preview(pane);
+                            if (!pane.edited_pixels && (!actions.empty() || preview)) {
+                                pane.edited_pixels = std::make_shared<colors::RgbaBuffer>(
+                                    edit::apply_edit_stack(pane.doc->pixels(), actions, preview));
+                                pane.shown_pixels = pane.edited_pixels;
+                            }
+                            if (const auto px = active_pixels(pane))
+                                pane.ui.current_image = to_slint_image(*px);
                             push_pane_ui(pane);
                         }
+                    }
+                    if (m_active_edit_tool == EditTool::Curves || m_active_edit_tool == EditTool::Levels) {
+                        if (auto* ep = find_pane(m_edit_pane_id))
+                            rebuild_edit_base_cache(*ep);
                     }
                     sync_focused_chrome();
                 }
             },
             .rejected = [this](int pid, std::shared_ptr<const colors::RgbaBuffer> pixels) {
                 if (auto* pane = find_pane(pid); pane && pixels) {
-                    pane->ui.current_image = to_slint_image(*pixels);
+                    pane->edits_on_cpu = true;
+                    m_gpu->set_edits(pid, {}, std::nullopt);
+                    auto px = pixels;
+                    if (pane->doc && has_gpu_edits(*pane)) {
+                        pane->edited_pixels = cpu_edited_pixels(*pane);
+                        pane->shown_pixels  = pane->edited_pixels;
+                        if (pane->edited_pixels)
+                            px = pane->edited_pixels;
+                    }
+                    pane->ui.current_image = to_slint_image(*px);
                     push_pane_ui(*pane);
                 }
             },
@@ -385,6 +509,18 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
             .tile_unavailable = [this] {
                 m_window->set_tile_image(false);
                 m_window->window().request_redraw();
+            },
+            .edits_unavailable = [this] {
+                m_edits_on_cpu = true;
+                for (auto& pane : m_panes) {
+                    m_gpu->set_edits(pane.id, {}, std::nullopt);
+                    if (pane.doc && !m_video->active())
+                        refresh_edited_pixels(pane, false);
+                }
+                if (m_active_edit_tool == EditTool::Curves || m_active_edit_tool == EditTool::Levels) {
+                    if (auto* ep = find_pane(m_edit_pane_id))
+                        rebuild_edit_base_cache(*ep);
+                }
             },
         });
 
@@ -499,9 +635,16 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
                 paths.push_back(path_from_utf8(r));
             open_files_in_pane(focused_pane(), paths);
         } else if (!result.empty()) {
-            open_path_in_pane(focused_pane(), path_from_utf8(result[0]));
+            const auto chosen = path_from_utf8(result[0]);
+            auto& pane        = focused_pane();
+            const int pid     = pane.id;
+            confirm_discard_edits(pane, [this, pid, chosen] {
+                if (auto* p = find_pane(pid))
+                    open_path_in_pane(*p, chosen);
+            });
         }
     });
+    m_window->on_request_save_as([this] { request_save_as(); });
     m_window->on_request_new_tab([this](int pid) {
         auto* pane = pid < 0 ? &focused_pane() : find_pane(pid);
         if (!pane)
@@ -568,6 +711,24 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     m_window->on_request_heatmap_changed([this](bool enabled) { set_heatmap(enabled); });
     m_window->on_request_filter_params_changed([this] { apply_effect(); });
     m_window->on_request_filter_params_committed([this] { persist_state(); });
+    m_window->on_request_filter_params_reset([this] { reset_active_filter_params(); });
+    m_window->on_request_edit_tool_selected([this](EditTool tool) { select_edit_tool(tool); });
+    m_window->on_request_edit_params_changed([this] { on_edit_params_changed(); });
+    m_window->on_request_edit_panel_committed([this] { persist_state(); });
+    m_window->on_request_edit_reset([this] { reset_active_edit(); });
+    m_window->on_request_edit_apply([this] { apply_active_edit(); });
+    m_window->on_request_edit_close([this] { close_edit_tool(true); });
+    m_window->on_request_crop_changed([this](float x, float y, float w, float h) { on_crop_changed(x, y, w, h); });
+    m_window->on_request_curves_space_changed([this](EditColorSpace s) { on_curves_space_changed(s); });
+    m_window->on_request_curves_channel_changed([this](int c) { on_curves_channel_changed(c); });
+    m_window->on_request_curve_point_down([this](float x, float y) { on_curve_point_down(x, y); });
+    m_window->on_request_curve_point_move([this](float x, float y) { on_curve_point_move(x, y); });
+    m_window->on_request_curve_point_up([this] { on_curve_point_up(); });
+    m_window->on_request_curve_point_remove([this](float x, float y) { on_curve_point_remove(x, y); });
+    m_window->on_request_levels_space_changed([this](EditColorSpace s) { on_levels_space_changed(s); });
+    m_window->on_request_levels_channel_changed([this](int c) { on_levels_channel_changed(c); });
+    m_window->on_request_discard_confirmed([this] { on_discard_confirmed(); });
+    m_window->on_request_discard_cancelled([this] { on_discard_cancelled(); });
     m_window->on_request_tile_toggled([this] {
         m_window->set_tile_image(!m_window->get_tile_image());
         m_window->window().request_redraw();
@@ -624,7 +785,8 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     if (const auto failure = m_gpu->failure())
         report_cpu_fallback(*failure);
     m_window->on_request_rate([this](int stars) { rate_current(stars); });
-    m_window->on_request_undo([this] { undo_last_rating(); });
+    m_window->on_request_undo([this] { handle_undo(); });
+    m_window->on_request_redo([this] { handle_redo(); });
     m_window->on_request_remember_zoom_changed([this](bool enabled) {
         m_remember_zoom = enabled;
         persist_state();
@@ -635,6 +797,7 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     m_window->on_request_load_art_files_changed([this](bool enabled) { set_load_art_files(enabled); });
     m_window->on_request_show_tabs_changed([this](bool enabled) { set_show_tabs(enabled); });
     m_window->on_request_sync_split_view_changed([this](bool enabled) { set_sync_split_view(enabled); });
+    m_window->on_request_reverse_panorama_pitch_changed([this](bool enabled) { set_reverse_panorama_pitch(enabled); });
     m_window->on_request_panorama_changed([this](PanoramaMode mode) { set_panorama_mode(mode); });
     m_window->on_request_toggle_slideshow([this] { toggle_slideshow(); });
     m_window->on_request_toggle_fullscreen([this] { toggle_fullscreen(); });
@@ -652,7 +815,28 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
         const auto& pane = focused_pane();
         if (!pane.doc)
             return;
-        auto buf = pane.doc->pixels();
+        if (gpu_edits_enabled(pane) && has_gpu_edits(pane)) {
+            auto raw     = pane.doc->pixels_shared();
+            auto actions = edit_history(pane).actions();
+            auto preview = active_edit_preview(pane);
+            m_gpu->read_edited(pane.id, [raw = std::move(raw), actions = std::move(actions),
+                                            preview = std::move(preview)](std::shared_ptr<const colors::RgbaBuffer> edited) {
+                std::thread([edited = std::move(edited), raw = std::move(raw), actions = std::move(actions),
+                                preview = std::move(preview)] {
+                    if (edited && edited->valid()) {
+                        (void)platform::print_image(*edited);
+                    } else {
+                        const auto buf = edit::apply_edit_stack(*raw, actions, preview);
+                        (void)platform::print_image(buf);
+                    }
+                }).detach();
+            });
+            return;
+        }
+        const auto px = active_pixels(pane);
+        if (!px)
+            return;
+        auto buf = *px;
         std::thread([buf = std::move(buf)] { (void)platform::print_image(buf); }).detach();
     });
     m_window->on_request_open_folder([this] {
@@ -866,6 +1050,8 @@ void AppController::close_split(int pane_id) {
     const auto idx = pane_index_of(pane_id);
     if (!idx)
         return;
+    if (m_active_edit_tool != EditTool::None && m_edit_pane_id == pane_id)
+        close_edit_tool(false);
     const bool was_focused = (pane_id == m_focused_pane_id);
     const float freed      = m_panes[*idx].width_fraction;
     m_gpu->remove_pane(pane_id);
@@ -884,6 +1070,8 @@ void AppController::close_split(int pane_id) {
 void AppController::focus_pane(int pane_id) {
     if (m_focused_pane_id == pane_id || !find_pane(pane_id))
         return;
+    if (m_active_edit_tool != EditTool::None && m_edit_pane_id != pane_id)
+        close_edit_tool(true);
     const int prev_id = m_focused_pane_id;
     m_focused_pane_id = pane_id;
     if (auto* prev = find_pane(prev_id)) {
@@ -925,11 +1113,13 @@ void AppController::sync_focused_chrome() {
     m_window->set_flip_h(pane.flip_h);
     m_window->set_flip_v(pane.flip_v);
     m_window->set_panorama_mode(pane.ui.panorama_mode);
+    m_window->set_current_dirty(has_unsaved_edits(pane));
 
     if (pane.doc && !pane.showing_empty) {
+        const auto [w, h] = active_dimensions(pane);
         m_window->set_current_filename(slint::SharedString(display_name(pane.doc->source())));
-        m_window->set_image_width(pane.doc->width());
-        m_window->set_image_height(pane.doc->height());
+        m_window->set_image_width(w);
+        m_window->set_image_height(h);
         if (const auto* f = std::get_if<FileSource>(&pane.doc->source()))
             m_folder_model->show_file(f->path);
     } else {
@@ -960,9 +1150,14 @@ void AppController::rebuild_tab_model(SplitPane& pane) {
     std::vector<TabEntry> entries;
     entries.reserve(pane.tabs.size());
     for (std::size_t i = 0; i < pane.tabs.size(); ++i) {
+        const bool is_cur = static_cast<int>(i) == pane.active_tab;
+        const bool dirty  = pane.tabs[i].edits.is_dirty() || (is_cur && has_active_edit_preview(pane));
+        std::string label = pane.tabs[i].pixels ? pane.tabs[i].name : path_to_utf8(pane.tabs[i].path.filename());
+        if (dirty)
+            label.push_back('*');
         TabEntry e;
-        e.name       = slint::SharedString(pane.tabs[i].pixels ? pane.tabs[i].name : path_to_utf8(pane.tabs[i].path.filename()));
-        e.is_current = (static_cast<int>(i) == pane.active_tab);
+        e.name       = slint::SharedString(std::move(label));
+        e.is_current = is_cur;
         entries.push_back(std::move(e));
     }
     pane.ui.tabs = std::make_shared<slint::VectorModel<TabEntry>>(std::move(entries));
@@ -974,7 +1169,8 @@ void AppController::sync_active_tab(SplitPane& pane) {
     if (!p)
         return;
     if (pane.tabs.empty()) {
-        pane.tabs.push_back(TabInfo{*p, nullptr, {}, pane.filter});
+        pane.tabs.push_back(TabInfo{*p, nullptr, {}, pane.filter, std::move(pane.edits)});
+        pane.edits.clear();
         pane.active_tab = 0;
         rebuild_tab_model(pane);
         return;
@@ -1058,6 +1254,14 @@ void AppController::apply_persisted_state() {
             m_window->set_filter_panel_fy(std::clamp(fy, 0.0f, 1.0f));
         }
     }
+    if (auto v = m_store->get(kSTORE_KEY_EDIT_PANEL_POS)) {
+        std::istringstream in(*v);
+        float fx = 1.0f, fy = 0.0f;
+        if (in >> fx >> fy) {
+            m_window->set_edit_panel_fx(std::clamp(fx, 0.0f, 1.0f));
+            m_window->set_edit_panel_fy(std::clamp(fy, 0.0f, 1.0f));
+        }
+    }
     if (auto v = m_store->get(kSTORE_KEY_REMEMBER_ZOOM)) {
         if (auto b = butil::str_to<bool>(*v)) {
             m_remember_zoom = *b;
@@ -1098,6 +1302,12 @@ void AppController::apply_persisted_state() {
         if (auto b = butil::str_to<bool>(*v)) {
             m_sync_split_view = *b;
             m_window->set_sync_split_view(*b);
+        }
+    }
+    if (auto v = m_store->get(kSTORE_KEY_REVERSE_PANORAMA_PITCH)) {
+        if (auto b = butil::str_to<bool>(*v)) {
+            m_reverse_panorama_pitch = *b;
+            m_window->set_reverse_panorama_pitch(*b);
         }
     }
     if (auto v = m_store->get(kSTORE_KEY_SHOW_HOVER_INFO)) {
@@ -1148,6 +1358,8 @@ void AppController::persist_state() {
     m_store->set(kSTORE_KEY_FILTER_PARAMS, serialize_params(m_window->get_filter_params()));
     m_store->set(kSTORE_KEY_FILTER_PANEL_POS,
         std::format("{} {}", m_window->get_filter_panel_fx(), m_window->get_filter_panel_fy()));
+    m_store->set(kSTORE_KEY_EDIT_PANEL_POS,
+        std::format("{} {}", m_window->get_edit_panel_fx(), m_window->get_edit_panel_fy()));
     m_store->set(kSTORE_KEY_REMEMBER_ZOOM, bool_str(m_remember_zoom));
     m_store->set(kSTORE_KEY_RECURSIVE, bool_str(m_find_files_recursively));
     m_store->set(kSTORE_KEY_ONLY_IMAGES, bool_str(m_only_images));
@@ -1155,6 +1367,7 @@ void AppController::persist_state() {
     m_store->set(kSTORE_KEY_LOAD_ART_FILES, bool_str(m_load_art_files));
     m_store->set(kSTORE_KEY_SHOW_TABS, bool_str(m_show_tabs));
     m_store->set(kSTORE_KEY_SYNC_SPLIT_VIEW, bool_str(m_sync_split_view));
+    m_store->set(kSTORE_KEY_REVERSE_PANORAMA_PITCH, bool_str(m_reverse_panorama_pitch));
     m_store->set(kSTORE_KEY_SHOW_HOVER_INFO, bool_str(m_window->get_show_hover_info()));
     m_store->set(kSTORE_KEY_MARK_CURRENT_COLOR, bool_str(m_window->get_mark_current_color()));
     m_store->set(kSTORE_KEY_VIDEO_VOLUME, std::to_string(m_video->volume()));
@@ -1293,6 +1506,11 @@ void AppController::set_sync_split_view(bool enabled) {
     persist_state();
 }
 
+void AppController::set_reverse_panorama_pitch(bool enabled) {
+    m_reverse_panorama_pitch = enabled;
+    persist_state();
+}
+
 // ---- Source helpers & visibility ----
 
 std::string AppController::current_source_key(const SplitPane& pane) const {
@@ -1341,7 +1559,10 @@ void AppController::update_favorite_button() {
 void AppController::clear_viewport_image(SplitPane& pane) {
     if (pane.id == m_focused_pane_id)
         m_video->stop();
+    if (m_active_edit_tool != EditTool::None && m_edit_pane_id == pane.id)
+        close_edit_tool(false);
     pane.doc.reset();
+    pane.edited_pixels.reset();
     ++pane.doc_gen;
     pane.loaded_mtime          = 0;
     pane.pano_cam              = {};
@@ -1364,6 +1585,7 @@ void AppController::clear_viewport_image(SplitPane& pane) {
     push_pane_ui(pane);
 
     if (pane.id == m_focused_pane_id) {
+        m_window->set_current_dirty(false);
         m_window->set_image_width(0);
         m_window->set_image_height(0);
         m_window->set_current_file_size(slint::SharedString());
@@ -1573,7 +1795,9 @@ void AppController::apply_explorer_folder_sort(const std::filesystem::path& fold
     }
 }
 
-void AppController::open_path_in_pane(SplitPane& pane, const std::filesystem::path& path) {
+void AppController::open_path_in_pane(SplitPane& pane, const std::filesystem::path& path, bool preserve_edits) {
+    if (!preserve_edits)
+        clear_pane_edits(pane);
     namespace fs = std::filesystem;
     std::error_code ec;
     const fs::file_status st = fs::status(path, ec);
@@ -1747,7 +1971,7 @@ std::optional<std::filesystem::path> AppController::current_open_path(const Spli
 }
 
 void AppController::add_tab(SplitPane& pane, const std::filesystem::path& path) {
-    pane.tabs.push_back(TabInfo{path, nullptr, {}, new_tab_filter()});
+    pane.tabs.push_back(TabInfo{path, nullptr, {}, new_tab_filter(), {}});
     pane.active_tab = static_cast<int>(pane.tabs.size()) - 1;
     rebuild_tab_model(pane);
     apply_pane_filter(pane);
@@ -1767,7 +1991,7 @@ void AppController::add_memory_tab(
     SplitPane& pane, std::shared_ptr<const colors::RgbaBuffer> pixels, std::string name) {
     if (name.empty())
         name = to_std(m_window->global<Strings>().get_clipboard_image_title());
-    pane.tabs.push_back(TabInfo{{}, pixels, name, new_tab_filter()});
+    pane.tabs.push_back(TabInfo{{}, pixels, name, new_tab_filter(), {}});
     pane.active_tab = static_cast<int>(pane.tabs.size()) - 1;
     rebuild_tab_model(pane);
     apply_pane_filter(pane);
@@ -1780,7 +2004,7 @@ void AppController::show_tab(SplitPane& pane, int index) {
     if (tab.pixels)
         show_memory_image(pane, tab.name, tab.pixels);
     else
-        open_path_in_pane(pane, tab.path);
+        open_path_in_pane(pane, tab.path, /*preserve_edits=*/true);
 }
 
 void AppController::show_memory_image(
@@ -1809,17 +2033,34 @@ void AppController::show_memory_image(
 void AppController::switch_tab(SplitPane& pane, int index) {
     if (index < 0 || index >= static_cast<int>(pane.tabs.size()) || index == pane.active_tab)
         return;
+    if (m_active_edit_tool != EditTool::None && m_edit_pane_id == pane.id)
+        close_edit_tool(false);
     pane.active_tab = index;
     rebuild_tab_model(pane);
     show_tab(pane, index);
 }
 
-void AppController::close_tab(SplitPane& pane, int index) {
+void AppController::close_tab(SplitPane& pane, int index, bool confirmed) {
     if (index < 0 || index >= static_cast<int>(pane.tabs.size()))
         return;
     const auto& closing = pane.tabs[static_cast<std::size_t>(index)];
-    if (closing.pixels || !closing.path.empty())
-        m_closed_tabs.emplace_back(index, closing);
+    const bool tab_dirty = closing.edits.is_dirty() || (index == pane.active_tab && has_active_edit_preview(pane));
+    if (!confirmed && tab_dirty) {
+        const int pid            = pane.id;
+        m_pending_discard_action = [this, pid, index] {
+            if (auto* p = find_pane(pid))
+                close_tab(*p, index, /*confirmed=*/true);
+        };
+        m_window->set_discard_confirm_open(true);
+        return;
+    }
+    if (index == pane.active_tab && m_active_edit_tool != EditTool::None && m_edit_pane_id == pane.id)
+        close_edit_tool(false);
+    if (closing.pixels || !closing.path.empty()) {
+        TabInfo snapshot = closing;
+        snapshot.edits.clear();
+        m_closed_tabs.emplace_back(index, std::move(snapshot));
+    }
     if (pane.tabs.size() == 1)
         pane.filter = closing.filter;
     pane.tabs.erase(pane.tabs.begin() + index);
@@ -1983,10 +2224,16 @@ void AppController::handle_viewport_drop(int target_pane_id, int zone, const sli
     focus_pane(pane->id);
 
     if (auto paths = data.file_paths(); paths && !paths->empty()) {
-        if (paths->size() == 1)
-            open_path_in_pane(*pane, paths->front());
-        else
+        if (paths->size() == 1) {
+            const auto target = paths->front();
+            const int pid     = pane->id;
+            confirm_discard_edits(*pane, [this, pid, target] {
+                if (auto* p = find_pane(pid))
+                    open_path_in_pane(*p, target);
+            });
+        } else {
             open_files_in_pane(*pane, *paths);
+        }
         return;
     }
 
@@ -2002,41 +2249,63 @@ void AppController::go_next() {
     auto& pane = focused_pane();
     if (!pane.dir || pane.visible.empty())
         return;
-    if (pane.current_file_deleted) {
-        pane.current_file_deleted = false;
-        if (!pane.deleted_file_has_successor)
-            pane.dir->jump_to(pane.visible.front());
-        refresh_current_image(pane);
-        refresh_thumbstrip(true, std::nullopt);
-        return;
-    }
-    const auto prev = pane.dir->current_index();
-    const auto cur  = display_index_of(pane, prev).value_or(0);
-    const auto next = (cur + 1) % pane.visible.size();
-    pane.dir->jump_to(sibling_at_display(pane, next));
-    refresh_current_image(pane);
-    refresh_thumbstrip(true, prev);
+    const int pid = pane.id;
+    auto perform  = [this, pid] {
+        auto* p = find_pane(pid);
+        if (!p || !p->dir || p->visible.empty())
+            return;
+        clear_pane_edits(*p);
+        if (p->current_file_deleted) {
+            p->current_file_deleted = false;
+            if (!p->deleted_file_has_successor)
+                p->dir->jump_to(p->visible.front());
+            refresh_current_image(*p);
+            refresh_thumbstrip(true, std::nullopt);
+            return;
+        }
+        const auto prev = p->dir->current_index();
+        const auto cur  = display_index_of(*p, prev).value_or(0);
+        const auto next = (cur + 1) % p->visible.size();
+        p->dir->jump_to(sibling_at_display(*p, next));
+        refresh_current_image(*p);
+        refresh_thumbstrip(true, prev);
+    };
+    if (m_slideshow_active)
+        perform();
+    else
+        confirm_discard_edits(pane, std::move(perform));
 }
 
 void AppController::go_prev() {
     auto& pane = focused_pane();
     if (!pane.dir || pane.visible.empty())
         return;
-    if (pane.current_file_deleted) {
-        pane.current_file_deleted = false;
-        const auto cur  = display_index_of(pane, pane.dir->current_index()).value_or(0);
-        const auto dest = (cur == 0) ? (pane.visible.size() - 1) : (cur - 1);
-        pane.dir->jump_to(sibling_at_display(pane, dest));
-        refresh_current_image(pane);
-        refresh_thumbstrip(true, std::nullopt);
-        return;
-    }
-    const auto prev = pane.dir->current_index();
-    const auto cur  = display_index_of(pane, prev).value_or(0);
-    const auto dest = (cur == 0) ? (pane.visible.size() - 1) : (cur - 1);
-    pane.dir->jump_to(sibling_at_display(pane, dest));
-    refresh_current_image(pane);
-    refresh_thumbstrip(true, prev);
+    const int pid = pane.id;
+    auto perform  = [this, pid] {
+        auto* p = find_pane(pid);
+        if (!p || !p->dir || p->visible.empty())
+            return;
+        clear_pane_edits(*p);
+        if (p->current_file_deleted) {
+            p->current_file_deleted = false;
+            const auto cur          = display_index_of(*p, p->dir->current_index()).value_or(0);
+            const auto dest         = (cur == 0) ? (p->visible.size() - 1) : (cur - 1);
+            p->dir->jump_to(sibling_at_display(*p, dest));
+            refresh_current_image(*p);
+            refresh_thumbstrip(true, std::nullopt);
+            return;
+        }
+        const auto prev = p->dir->current_index();
+        const auto cur  = display_index_of(*p, prev).value_or(0);
+        const auto dest = (cur == 0) ? (p->visible.size() - 1) : (cur - 1);
+        p->dir->jump_to(sibling_at_display(*p, dest));
+        refresh_current_image(*p);
+        refresh_thumbstrip(true, prev);
+    };
+    if (m_slideshow_active)
+        perform();
+    else
+        confirm_discard_edits(pane, std::move(perform));
 }
 
 void AppController::jump_to(std::size_t display_index) {
@@ -2046,11 +2315,19 @@ void AppController::jump_to(std::size_t display_index) {
     const auto target = sibling_at_display(pane, display_index);
     if (!pane.current_file_deleted && target == pane.dir->current_index())
         return;
-    pane.current_file_deleted = false;
-    const auto prev           = pane.dir->current_index();
-    pane.dir->jump_to(target);
-    refresh_current_image(pane);
-    refresh_thumbstrip(false, prev);
+    const int pid = pane.id;
+    confirm_discard_edits(pane, [this, pid, display_index] {
+        auto* p = find_pane(pid);
+        if (!p || !p->dir || display_index >= p->visible.size())
+            return;
+        clear_pane_edits(*p);
+        const auto dest         = sibling_at_display(*p, display_index);
+        p->current_file_deleted = false;
+        const auto prev         = p->dir->current_index();
+        p->dir->jump_to(dest);
+        refresh_current_image(*p);
+        refresh_thumbstrip(false, prev);
+    });
 }
 
 void AppController::go_first() {
@@ -2120,11 +2397,12 @@ void AppController::set_fit_mode(bool fit) {
 }
 
 void AppController::zoom_100() {
-    auto& pane = focused_pane();
-    if (!pane.doc)
+    auto& pane        = focused_pane();
+    const auto [w, h] = active_dimensions(pane);
+    if (w <= 0 || h <= 0)
         return;
-    const float img_w = static_cast<float>(pane.doc->width());
-    const float img_h = static_cast<float>(pane.doc->height());
+    const float img_w = static_cast<float>(w);
+    const float img_h = static_cast<float>(h);
     const float vx    = std::max(0.0f, (img_w - pane.viewport_w) / 2.0f);
     const float vy    = std::max(0.0f, (img_h - pane.viewport_h) / 2.0f);
     apply_pane_view(pane, false, 100.0f, vx, vy, true);
@@ -2132,9 +2410,10 @@ void AppController::zoom_100() {
 }
 
 void AppController::update_panorama_availability() {
-    const auto& pane = focused_pane();
-    const bool ok    = m_gpu->usable() && pane.doc && !pane.showing_empty &&
-        is_panorama_compatible_aspect(pane.doc->width(), pane.doc->height());
+    const auto& pane  = focused_pane();
+    const auto [w, h] = active_dimensions(pane);
+    const bool ok     = m_gpu->usable() && w > 0 && h > 0 && !pane.showing_empty &&
+        is_panorama_compatible_aspect(w, h);
     m_window->set_panorama_enabled(ok);
 }
 
@@ -2153,10 +2432,11 @@ void AppController::report_cpu_fallback(CpuFallbackReason reason) {
 }
 
 void AppController::set_panorama_mode(PanoramaMode mode) {
-    auto& pane          = focused_pane();
-    const auto proj     = to_panorama_projection(mode);
-    const bool allowed  = proj == PanoramaProjection::None ||
-        (m_gpu->usable() && pane.doc && is_panorama_compatible_aspect(pane.doc->width(), pane.doc->height()));
+    auto& pane         = focused_pane();
+    const auto [w, h]  = active_dimensions(pane);
+    const auto proj    = to_panorama_projection(mode);
+    const bool allowed = proj == PanoramaProjection::None ||
+        (m_gpu->usable() && w > 0 && h > 0 && is_panorama_compatible_aspect(w, h));
     if (!allowed)
         return;
 
@@ -2177,9 +2457,11 @@ void AppController::on_panorama_dragged(int pane_id, float dx_px, float dy_px) {
     auto* pane = find_pane(pane_id);
     if (!pane || pane->pano_cam.mode == PanoramaProjection::None)
         return;
-    const float sign = is_globe_projection(pane->pano_cam.mode) ? 1.0f : -1.0f;
-    pane->pano_cam.yaw += sign * dx_px * kPANO_DRAG_SENSITIVITY;
-    pane->pano_cam.pitch += sign * dy_px * kPANO_DRAG_SENSITIVITY;
+    const bool globe       = is_globe_projection(pane->pano_cam.mode);
+    const float yaw_sign   = globe ? 1.0f : -1.0f;
+    const float pitch_sign = globe ? 1.0f : (m_reverse_panorama_pitch ? 1.0f : -1.0f);
+    pane->pano_cam.yaw += yaw_sign * dx_px * kPANO_DRAG_SENSITIVITY;
+    pane->pano_cam.pitch += pitch_sign * dy_px * kPANO_DRAG_SENSITIVITY;
     clamp_panorama_camera(pane->pano_cam);
     m_gpu->set_panorama(pane->id, pane->pano_cam);
 }
@@ -2209,6 +2491,53 @@ void AppController::apply_effect() {
     auto& pane                = focused_pane();
     filter_state(pane).params = m_window->get_filter_params();
     apply_pane_filter(pane, false);
+}
+
+void AppController::reset_active_filter_params() {
+    auto& pane            = focused_pane();
+    auto& state           = filter_state(pane);
+    const channel::Params def{};
+    switch (state.mode) {
+        case ChannelMode::HighPass: state.params.high_pass_radius = def.high_pass_radius; break;
+        case ChannelMode::Dog:
+            state.params.dog_fine   = def.dog_fine;
+            state.params.dog_coarse = def.dog_coarse;
+            break;
+        case ChannelMode::SobelEdge: state.params.sobel_smoothing = def.sobel_smoothing; break;
+        case ChannelMode::AdaptiveBinary:
+            state.params.adaptive_block_percent = def.adaptive_block_percent;
+            state.params.adaptive_offset        = def.adaptive_offset;
+            break;
+        case ChannelMode::Superpixels:
+            state.params.superpixel_count       = def.superpixel_count;
+            state.params.superpixel_iterations  = def.superpixel_iterations;
+            state.params.superpixel_compactness = def.superpixel_compactness;
+            break;
+        case ChannelMode::Lsb: state.params.lsb_bit = def.lsb_bit; break;
+        case ChannelMode::Median: state.params.median_radius = def.median_radius; break;
+        case ChannelMode::Clahe:
+            state.params.clahe_tile = def.clahe_tile;
+            state.params.clahe_clip = def.clahe_clip;
+            break;
+        case ChannelMode::Threshold:
+            state.params.threshold_value = def.threshold_value;
+            state.params.threshold_luma  = def.threshold_luma;
+            break;
+        case ChannelMode::HueSweep:
+            state.params.hue_center       = def.hue_center;
+            state.params.hue_width        = def.hue_width;
+            state.params.hue_hide_outside = def.hue_hide_outside;
+            break;
+        case ChannelMode::LumSweep:
+            state.params.lum_center       = def.lum_center;
+            state.params.lum_width        = def.lum_width;
+            state.params.lum_hide_outside = def.lum_hide_outside;
+            break;
+        default: return;
+    }
+    m_window->set_filter_params(state.params);
+    apply_pane_filter(pane, false);
+    persist_state();
 }
 
 AppController::FilterState& AppController::filter_state(SplitPane& pane) {
@@ -2286,19 +2615,780 @@ void AppController::request_copy_current() {
     if (!gen)
         return;
 
-    const auto doc_pixels = pane.doc->pixels_shared();
-    const int rot         = pane.rotation;
-    const bool fh         = pane.flip_h;
-    const bool fv         = pane.flip_v;
+    auto raw          = pane.doc->pixels_shared();
+    auto edited_cache = pane.edited_pixels;
+    auto actions      = edit_history(pane).actions();
+    auto preview      = active_edit_preview(pane);
+    const int rot     = pane.rotation;
+    const bool fh     = pane.flip_h;
+    const bool fv     = pane.flip_v;
 
-    auto finish = [this, gen = *gen, doc_pixels, rot, fh, fv](std::shared_ptr<const colors::RgbaBuffer> shown) {
-        m_clipboard_copy.submit_pixels(gen, shown ? std::move(shown) : doc_pixels, rot, fh, fv);
+    auto finish = [this, gen = *gen, raw = std::move(raw), edited_cache = std::move(edited_cache),
+                      actions = std::move(actions), preview = std::move(preview), rot, fh, fv](
+                      std::shared_ptr<const colors::RgbaBuffer> shown) {
+        if (shown && shown->valid()) {
+            m_clipboard_copy.submit_pixels(gen, std::move(shown), rot, fh, fv);
+            return;
+        }
+        auto fallback = edited_cache;
+        if (!fallback && (!actions.empty() || preview))
+            fallback = std::make_shared<colors::RgbaBuffer>(edit::apply_edit_stack(*raw, actions, preview));
+        else if (!fallback)
+            fallback = raw;
+        m_clipboard_copy.submit_pixels(gen, std::move(fallback), rot, fh, fv);
     };
 
     if (m_gpu->usable())
         m_gpu->read_filtered(pane.id, std::move(finish));
     else
         finish(nullptr);
+}
+
+void AppController::request_save_as() {
+    auto& pane = focused_pane();
+    if (!pane.doc || pane.showing_empty || m_video->active())
+        return;
+
+    const auto& strings  = m_window->global<Strings>();
+    const auto suggested = suggested_save_copy_path(pane.doc->source(), m_last_open_directory);
+    pfd::save_file dialog(
+        to_std(strings.get_save_dialog_title()), path_to_utf8(suggested), encode::save_dialog_filters());
+    const auto dest_utf8 = dialog.result();
+    if (dest_utf8.empty())
+        return;
+
+    const auto dest = path_from_utf8(dest_utf8);
+    if (const auto* f = std::get_if<FileSource>(&pane.doc->source())) {
+        if (paths_refer_to_same_file(dest, f->path)) {
+            m_toasts->show(to_std(strings.get_save_overwrite_blocked()), ToastKind::Error);
+            return;
+        }
+    }
+
+    const auto ext = butil::lower(path_to_utf8(dest.extension()));
+    if (!encode::is_writable_extension(ext)) {
+        m_toasts->show(to_std(strings.get_save_unsupported_format()), ToastKind::Error);
+        return;
+    }
+
+    if (m_active_edit_tool != EditTool::None && m_active_edit_tool != EditTool::Crop && m_edit_pane_id == pane.id) {
+        if (auto preview = current_edit_action(/*include_crop=*/false)) {
+            edit_history(pane).push(std::move(*preview));
+            close_edit_tool(/*restore_pixels=*/false);
+            refresh_edited_pixels(pane, false);
+        }
+    }
+
+    auto raw          = pane.doc->pixels_shared();
+    auto edited_cache = pane.edited_pixels;
+    auto actions      = edit_history(pane).actions();
+    if (!raw || !raw->valid()) {
+        m_toasts->show(to_std(strings.get_save_failed()), ToastKind::Error);
+        return;
+    }
+
+    const int rot      = pane.rotation;
+    const bool fh      = pane.flip_h;
+    const bool fv      = pane.flip_v;
+    const int pane_id  = pane.id;
+    const auto doc_gen = pane.doc_gen;
+    auto alive         = m_alive;
+
+    auto finish = [this, alive, dest, raw = std::move(raw), edited_cache = std::move(edited_cache),
+                      actions = std::move(actions), rot, fh, fv, pane_id, doc_gen](
+                      std::shared_ptr<const colors::RgbaBuffer> shown) {
+        std::thread([this, alive, dest, shown = std::move(shown), raw = std::move(raw),
+                        edited_cache = std::move(edited_cache), actions = std::move(actions), rot, fh, fv, pane_id,
+                        doc_gen] {
+            std::shared_ptr<const colors::RgbaBuffer> src;
+            if (shown && shown->valid())
+                src = std::move(shown);
+            else if (edited_cache && edited_cache->valid())
+                src = std::move(edited_cache);
+            else if (!actions.empty())
+                src = std::make_shared<colors::RgbaBuffer>(edit::apply_edit_stack(*raw, actions));
+            else
+                src = std::move(raw);
+            const auto oriented = colors::apply_orientation(*src, rot, fh, fv);
+            const auto res      = encode::save_image(oriented, dest);
+            slint::invoke_from_event_loop([this, alive, dest, res, pane_id, doc_gen] {
+                if (!alive->load(std::memory_order_acquire))
+                    return;
+                const auto& strs = m_window->global<Strings>();
+                if (res.ok()) {
+                    if (auto* p = find_pane(pane_id); p && p->doc_gen == doc_gen) {
+                        edit_history(*p).mark_saved();
+                        update_dirty_indicators(*p);
+                    }
+                    m_toasts->show(
+                        to_std(strs.invoke_save_succeeded(slint::SharedString(open_target_name(dest)))),
+                        ToastKind::Success);
+                } else if (res.error == encode::Error::UnsupportedFormat) {
+                    m_toasts->show(to_std(strs.get_save_unsupported_format()), ToastKind::Error);
+                } else {
+                    m_toasts->show(to_std(strs.get_save_failed()), ToastKind::Error);
+                }
+            });
+        }).detach();
+    };
+
+    if (m_gpu->usable())
+        m_gpu->read_filtered(pane.id, std::move(finish));
+    else
+        finish(nullptr);
+}
+
+// ---- Non-destructive image editing ----
+
+edit::EditHistory& AppController::edit_history(SplitPane& pane) {
+    if (pane.active_tab >= 0 && pane.active_tab < static_cast<int>(pane.tabs.size()))
+        return pane.tabs[static_cast<std::size_t>(pane.active_tab)].edits;
+    return pane.edits;
+}
+
+const edit::EditHistory& AppController::edit_history(const SplitPane& pane) const {
+    if (pane.active_tab >= 0 && pane.active_tab < static_cast<int>(pane.tabs.size()))
+        return pane.tabs[static_cast<std::size_t>(pane.active_tab)].edits;
+    return pane.edits;
+}
+
+bool AppController::gpu_edits_enabled(const SplitPane& pane) const noexcept {
+    return m_gpu && m_gpu->usable() && !m_edits_on_cpu && !pane.edits_on_cpu;
+}
+
+std::optional<edit::EditAction> AppController::active_edit_preview(const SplitPane& pane) const {
+    if (m_active_edit_tool == EditTool::None || m_edit_pane_id != pane.id || m_active_edit_tool == EditTool::Crop)
+        return std::nullopt;
+    return current_edit_action(/*include_crop=*/false);
+}
+
+bool AppController::has_gpu_edits(const SplitPane& pane) const {
+    return !edit_history(pane).actions().empty() || active_edit_preview(pane).has_value();
+}
+
+std::pair<int, int> AppController::active_dimensions(const SplitPane& pane) const {
+    if (!pane.doc)
+        return {0, 0};
+    if (pane.edited_pixels && pane.edited_pixels->valid())
+        return {pane.edited_pixels->width, pane.edited_pixels->height};
+    return edit::edited_dimensions(
+        pane.doc->width(), pane.doc->height(), edit_history(pane).actions(), active_edit_preview(pane));
+}
+
+std::pair<int, int> AppController::edit_base_dimensions(const SplitPane& pane) const {
+    if (!pane.doc)
+        return {0, 0};
+    return edit::edited_dimensions(pane.doc->width(), pane.doc->height(), edit_history(pane).actions());
+}
+
+std::shared_ptr<const colors::RgbaBuffer> AppController::cpu_edited_pixels(const SplitPane& pane) const {
+    if (!pane.doc)
+        return nullptr;
+    if (pane.edited_pixels && pane.edited_pixels->valid())
+        return pane.edited_pixels;
+    const auto& actions = edit_history(pane).actions();
+    const auto preview  = active_edit_preview(pane);
+    if (actions.empty() && !preview)
+        return pane.doc->pixels_shared();
+    return std::make_shared<colors::RgbaBuffer>(edit::apply_edit_stack(pane.doc->pixels(), actions, preview));
+}
+
+std::shared_ptr<const colors::RgbaBuffer> AppController::active_pixels(const SplitPane& pane) const {
+    if (pane.edited_pixels && pane.edited_pixels->valid())
+        return pane.edited_pixels;
+    return pane.doc ? pane.doc->pixels_shared() : nullptr;
+}
+
+bool AppController::has_active_edit_preview(const SplitPane& pane) const {
+    if (m_active_edit_tool == EditTool::None || m_edit_pane_id != pane.id)
+        return false;
+    return current_edit_action(/*include_crop=*/true).has_value();
+}
+
+bool AppController::has_unsaved_edits(const SplitPane& pane) const {
+    return edit_history(pane).is_dirty() || has_active_edit_preview(pane);
+}
+
+void AppController::update_dirty_indicators(SplitPane& pane) {
+    rebuild_tab_model(pane);
+    if (pane.id == m_focused_pane_id)
+        m_window->set_current_dirty(has_unsaved_edits(pane));
+}
+
+void AppController::clear_pane_edits(SplitPane& pane) {
+    if (m_active_edit_tool != EditTool::None && m_edit_pane_id == pane.id)
+        close_edit_tool(/*restore_pixels=*/false);
+    edit_history(pane).clear();
+    pane.edited_pixels.reset();
+    pane.gpu_hover_pixels.reset();
+    pane.gpu_hover_gen     = 0;
+    pane.gpu_hover_pending = false;
+    if (m_gpu)
+        m_gpu->set_edits(pane.id, {}, std::nullopt);
+    update_dirty_indicators(pane);
+}
+
+void AppController::rebuild_edit_base_cache(const SplitPane& pane) {
+    if (!pane.doc) {
+        m_edit_base_pixels.reset();
+        return;
+    }
+    const auto& actions = edit_history(pane).actions();
+    if (actions.empty()) {
+        m_edit_base_pixels = pane.doc->pixels_shared();
+        return;
+    }
+    if (gpu_edits_enabled(pane)) {
+        m_edit_base_pixels.reset();
+        if (m_active_edit_tool != EditTool::Curves && m_active_edit_tool != EditTool::Levels)
+            return;
+        const int pane_id     = pane.id;
+        const auto doc_gen    = pane.doc_gen;
+        const auto edit_count = actions.size();
+        m_gpu->set_edits(pane.id, actions, active_edit_preview(pane));
+        m_gpu->read_edit_base(pane.id,
+            [this, pane_id, doc_gen, edit_count](std::shared_ptr<const colors::RgbaBuffer> base) {
+                auto* p = find_pane(pane_id);
+                if (!p || !p->doc || p->doc_gen != doc_gen || edit_history(*p).actions().size() != edit_count)
+                    return;
+                if (base && base->valid()) {
+                    m_edit_base_pixels = std::move(base);
+                } else {
+                    m_edit_base_pixels = std::make_shared<colors::RgbaBuffer>(
+                        edit::apply_edit_stack(p->doc->pixels(), edit_history(*p).actions()));
+                }
+                if (m_active_edit_tool == EditTool::Curves && m_edit_pane_id == pane_id)
+                    sync_edit_curves_ui();
+                else if (m_active_edit_tool == EditTool::Levels && m_edit_pane_id == pane_id)
+                    sync_edit_levels_ui();
+            });
+        return;
+    }
+    m_edit_base_pixels = std::make_shared<colors::RgbaBuffer>(
+        edit::apply_edit_stack(pane.doc->pixels(), actions));
+}
+
+void AppController::refresh_edited_pixels(SplitPane& pane, bool use_base_cache) {
+    if (!pane.doc)
+        return;
+
+    const auto& actions = edit_history(pane).actions();
+    const auto preview  = active_edit_preview(pane);
+
+    pane.gpu_hover_pixels.reset();
+    pane.gpu_hover_gen     = 0;
+    pane.gpu_hover_pending = false;
+    ++pane.doc_gen;
+
+    if (gpu_edits_enabled(pane)) {
+        pane.edited_pixels.reset();
+        m_gpu->set_edits(pane.id, actions, preview);
+    } else {
+        if (m_gpu)
+            m_gpu->set_edits(pane.id, {}, std::nullopt);
+        if (actions.empty() && !preview) {
+            pane.edited_pixels.reset();
+        } else if (use_base_cache && m_edit_base_pixels && m_edit_base_pixels->valid()) {
+            if (preview) {
+                pane.edited_pixels = std::make_shared<colors::RgbaBuffer>(
+                    edit::apply_edit_action(*m_edit_base_pixels, *preview));
+            } else {
+                pane.edited_pixels = m_edit_base_pixels;
+            }
+        } else {
+            pane.edited_pixels = std::make_shared<colors::RgbaBuffer>(
+                edit::apply_edit_stack(pane.doc->pixels(), actions, preview));
+        }
+        show_document_pixels(pane);
+    }
+
+    const auto [w, h]      = active_dimensions(pane);
+    pane.ui.image_width    = w;
+    pane.ui.image_height   = h;
+    pane.last_checker_cell = 0;
+    pane.last_checker_w    = 0;
+    pane.last_checker_h    = 0;
+
+    if (pane.pano_cam.mode != PanoramaProjection::None && !is_panorama_compatible_aspect(w, h)) {
+        pane.pano_cam         = {};
+        pane.ui.panorama_mode = PanoramaMode::Disabled;
+        m_gpu->set_panorama(pane.id, pane.pano_cam);
+    }
+
+    update_pane_scopes(pane);
+    update_dirty_indicators(pane);
+    if (pane.hover_inside && (m_window->get_show_hover_info() || m_window->get_mark_current_color()))
+        update_hover_info(pane, pane.hover_inside, pane.hover_x, pane.hover_y);
+
+    if (pane.id == m_focused_pane_id) {
+        m_window->set_image_width(w);
+        m_window->set_image_height(h);
+        m_window->set_panorama_mode(pane.ui.panorama_mode);
+        update_panorama_availability();
+        refresh_metadata();
+    }
+    m_window->window().request_redraw();
+}
+
+std::optional<edit::EditAction> AppController::current_edit_action(bool include_crop) const {
+    const auto p = m_window->get_edit_params();
+    switch (m_active_edit_tool) {
+        case EditTool::Crop: {
+            if (!include_crop)
+                return std::nullopt;
+            edit::CropEdit c{p.crop_x, p.crop_y, p.crop_w, p.crop_h};
+            if (c.is_identity())
+                return std::nullopt;
+            return c;
+        }
+        case EditTool::BrightnessContrast: {
+            edit::BrightnessContrastEdit bc{p.brightness, p.gamma, p.contrast};
+            if (bc.is_identity())
+                return std::nullopt;
+            return bc;
+        }
+        case EditTool::Hsv: {
+            edit::HsvEdit h{p.hsv_hue, p.hsv_saturation, p.hsv_value};
+            if (h.is_identity())
+                return std::nullopt;
+            return h;
+        }
+        case EditTool::Curves: {
+            if (m_draft_curves.is_identity())
+                return std::nullopt;
+            return m_draft_curves;
+        }
+        case EditTool::Levels: {
+            if (m_draft_levels.is_identity())
+                return std::nullopt;
+            return m_draft_levels;
+        }
+        case EditTool::ColorBalance: {
+            edit::ColorBalanceEdit cb{p.cb_red, p.cb_green, p.cb_blue, p.cb_preserve_luma};
+            if (cb.is_identity())
+                return std::nullopt;
+            return cb;
+        }
+        case EditTool::Vibrance: {
+            edit::VibranceEdit v{p.vibrance, p.vibrance_saturation};
+            if (v.is_identity())
+                return std::nullopt;
+            return v;
+        }
+        case EditTool::None:
+        default: return std::nullopt;
+    }
+}
+
+void AppController::sync_edit_can_apply() {
+    m_window->set_edit_can_apply(current_edit_action(/*include_crop=*/true).has_value());
+}
+
+void AppController::sync_edit_curves_ui() {
+    auto p          = m_window->get_edit_params();
+    const auto ch   = static_cast<std::size_t>(std::clamp(p.curves_channel, 0, 3));
+    const auto& pts = m_draft_curves.channels[ch];
+
+    m_window->set_edit_curve_path(slint::SharedString(edit::build_curve_svg_path(pts, kCURVE_VIEW_W, kCURVE_VIEW_H)));
+    std::vector<CurvePointItem> items;
+    items.reserve(pts.size());
+    for (const auto& pt : pts)
+        items.push_back(CurvePointItem{pt.x, pt.y});
+    m_window->set_edit_curve_points(std::make_shared<slint::VectorModel<CurvePointItem>>(std::move(items)));
+
+    if (m_edit_base_pixels && m_edit_base_pixels->valid()) {
+        m_window->set_edit_hist_path(slint::SharedString(edit::build_channel_histogram_path(
+            *m_edit_base_pixels, m_draft_curves.space, static_cast<int>(ch), kCURVE_VIEW_W, kCURVE_VIEW_H)));
+    } else {
+        m_window->set_edit_hist_path(slint::SharedString());
+    }
+    sync_edit_can_apply();
+}
+
+void AppController::sync_edit_levels_ui() {
+    auto p        = m_window->get_edit_params();
+    const auto ch = static_cast<std::size_t>(std::clamp(p.levels_channel, 0, 3));
+    const auto& l = m_draft_levels.channels[ch];
+
+    p.levels_in_black  = l.in_black;
+    p.levels_gamma     = l.gamma;
+    p.levels_in_white  = l.in_white;
+    p.levels_out_black = l.out_black;
+    p.levels_out_white = l.out_white;
+    m_window->set_edit_params(p);
+
+    if (m_edit_base_pixels && m_edit_base_pixels->valid()) {
+        m_window->set_edit_hist_path(slint::SharedString(edit::build_channel_histogram_path(
+            *m_edit_base_pixels, m_draft_levels.space, static_cast<int>(ch), kLEVELS_HIST_W, kLEVELS_HIST_H)));
+    } else {
+        m_window->set_edit_hist_path(slint::SharedString());
+    }
+    sync_edit_can_apply();
+}
+
+void AppController::select_edit_tool(EditTool tool) {
+    auto& pane = focused_pane();
+    if (!pane.doc || pane.showing_empty || m_video->active())
+        return;
+
+    if (tool == EditTool::None || (tool == m_active_edit_tool && m_edit_pane_id == pane.id)) {
+        close_edit_tool(/*restore_pixels=*/true);
+        return;
+    }
+
+    if (m_active_edit_tool != EditTool::None)
+        close_edit_tool(/*restore_pixels=*/true);
+
+    m_active_edit_tool = tool;
+    m_edit_pane_id     = pane.id;
+    m_draft_curves     = edit::CurvesEdit{};
+    m_draft_levels     = edit::LevelsEdit{};
+    m_active_curve_pt  = -1;
+
+    rebuild_edit_base_cache(pane);
+    const auto [w, h] = edit_base_dimensions(pane);
+
+    m_window->set_edit_params(default_edit_params(w, h));
+    m_window->set_active_edit_tool(tool);
+    m_window->set_edit_curve_path(slint::SharedString());
+    m_window->set_edit_hist_path(slint::SharedString());
+    m_window->set_edit_curve_points(std::make_shared<slint::VectorModel<CurvePointItem>>());
+
+    if (tool == EditTool::Curves)
+        sync_edit_curves_ui();
+    else if (tool == EditTool::Levels)
+        sync_edit_levels_ui();
+    else
+        sync_edit_can_apply();
+}
+
+void AppController::close_edit_tool(bool restore_pixels) {
+    if (m_active_edit_tool == EditTool::None)
+        return;
+    const int prev_pane_id = m_edit_pane_id;
+    m_active_edit_tool     = EditTool::None;
+    m_edit_pane_id         = 0;
+    m_active_curve_pt      = -1;
+    m_draft_curves.reset_all();
+    m_draft_levels.reset_all();
+    m_edit_base_pixels.reset();
+
+    m_window->set_active_edit_tool(EditTool::None);
+    m_window->set_edit_can_apply(false);
+    m_window->set_edit_curve_path(slint::SharedString());
+    m_window->set_edit_hist_path(slint::SharedString());
+    m_window->set_edit_curve_points(std::make_shared<slint::VectorModel<CurvePointItem>>());
+
+    if (restore_pixels) {
+        if (auto* pane = find_pane(prev_pane_id); pane && pane->doc)
+            refresh_edited_pixels(*pane, /*use_base_cache=*/false);
+    }
+}
+
+void AppController::reset_active_edit() {
+    auto* pane = find_pane(m_edit_pane_id);
+    if (!pane || !pane->doc || m_active_edit_tool == EditTool::None)
+        return;
+
+    const auto [w, h] = edit_base_dimensions(*pane);
+    auto p            = default_edit_params(w, h);
+
+    if (m_active_edit_tool == EditTool::Curves) {
+        const auto cur = m_window->get_edit_params();
+        p.curves_space   = cur.curves_space;
+        p.curves_channel = cur.curves_channel;
+        m_draft_curves.reset_all();
+        m_draft_curves.space = to_edit_color_space(p.curves_space);
+        m_active_curve_pt    = -1;
+        m_window->set_edit_params(p);
+        sync_edit_curves_ui();
+    } else if (m_active_edit_tool == EditTool::Levels) {
+        const auto cur = m_window->get_edit_params();
+        p.levels_space   = cur.levels_space;
+        p.levels_channel = cur.levels_channel;
+        m_draft_levels.reset_all();
+        m_draft_levels.space = to_edit_color_space(p.levels_space);
+        m_window->set_edit_params(p);
+        sync_edit_levels_ui();
+    } else {
+        m_window->set_edit_params(p);
+        sync_edit_can_apply();
+    }
+
+    refresh_edited_pixels(*pane, /*use_base_cache=*/true);
+}
+
+void AppController::apply_active_edit() {
+    auto* pane = find_pane(m_edit_pane_id);
+    if (!pane || !pane->doc || m_active_edit_tool == EditTool::None)
+        return;
+    auto action = current_edit_action(/*include_crop=*/true);
+    if (!action)
+        return;
+
+    edit_history(*pane).push(std::move(*action));
+    close_edit_tool(/*restore_pixels=*/false);
+    refresh_edited_pixels(*pane, /*use_base_cache=*/false);
+}
+
+void AppController::on_edit_params_changed() {
+    auto* pane = find_pane(m_edit_pane_id);
+    if (!pane || !pane->doc || m_active_edit_tool == EditTool::None)
+        return;
+
+    if (m_active_edit_tool == EditTool::Levels) {
+        const auto p  = m_window->get_edit_params();
+        const auto ch = static_cast<std::size_t>(std::clamp(p.levels_channel, 0, 3));
+        auto& l       = m_draft_levels.channels[ch];
+        l.in_black    = std::clamp(p.levels_in_black, 0.0f, 0.99f);
+        l.in_white    = std::clamp(p.levels_in_white, l.in_black + 0.01f, 1.0f);
+        l.gamma       = std::clamp(p.levels_gamma, 0.1f, 10.0f);
+        l.out_black   = std::clamp(p.levels_out_black, 0.0f, 1.0f);
+        l.out_white   = std::clamp(p.levels_out_white, 0.0f, 1.0f);
+    }
+
+    sync_edit_can_apply();
+    if (m_active_edit_tool != EditTool::Crop)
+        refresh_edited_pixels(*pane, /*use_base_cache=*/true);
+    else
+        update_dirty_indicators(*pane);
+}
+
+void AppController::on_crop_changed(float x, float y, float w, float h) {
+    auto* pane = find_pane(m_edit_pane_id);
+    if (!pane || !pane->doc || m_active_edit_tool != EditTool::Crop)
+        return;
+
+    const float cw = std::clamp(w, kMIN_CROP_SIZE, 1.0f);
+    const float ch = std::clamp(h, kMIN_CROP_SIZE, 1.0f);
+    const float cx = std::clamp(x, 0.0f, 1.0f - cw);
+    const float cy = std::clamp(y, 0.0f, 1.0f - ch);
+
+    const auto [img_w, img_h] = edit_base_dimensions(*pane);
+    const auto rect           = edit::crop_rect(img_w, img_h, edit::CropEdit{cx, cy, cw, ch});
+
+    auto p      = m_window->get_edit_params();
+    p.crop_x    = cx;
+    p.crop_y    = cy;
+    p.crop_w    = cw;
+    p.crop_h    = ch;
+    p.crop_px_w = rect.w;
+    p.crop_px_h = rect.h;
+    m_window->set_edit_params(p);
+    sync_edit_can_apply();
+    update_dirty_indicators(*pane);
+}
+
+void AppController::on_curves_space_changed(EditColorSpace space) {
+    auto* pane = find_pane(m_edit_pane_id);
+    if (!pane || m_active_edit_tool != EditTool::Curves)
+        return;
+    auto p           = m_window->get_edit_params();
+    p.curves_space   = space;
+    p.curves_channel = 0;
+    m_window->set_edit_params(p);
+
+    m_draft_curves.reset_all();
+    m_draft_curves.space = to_edit_color_space(space);
+    m_active_curve_pt    = -1;
+    sync_edit_curves_ui();
+    refresh_edited_pixels(*pane, /*use_base_cache=*/true);
+}
+
+void AppController::on_curves_channel_changed(int channel) {
+    if (m_active_edit_tool != EditTool::Curves)
+        return;
+    auto p           = m_window->get_edit_params();
+    p.curves_channel = std::clamp(channel, 0, 3);
+    m_window->set_edit_params(p);
+    m_active_curve_pt = -1;
+    sync_edit_curves_ui();
+}
+
+void AppController::on_curve_point_down(float x, float y) {
+    auto* pane = find_pane(m_edit_pane_id);
+    if (!pane || m_active_edit_tool != EditTool::Curves)
+        return;
+
+    const auto p  = m_window->get_edit_params();
+    const auto ch = static_cast<std::size_t>(std::clamp(p.curves_channel, 0, 3));
+    auto& pts     = m_draft_curves.channels[ch];
+
+    const float nx = std::clamp(x, 0.0f, 1.0f);
+    const float ny = std::clamp(y, 0.0f, 1.0f);
+
+    int best_idx    = -1;
+    float best_dist = kCURVE_HIT_RADIUS;
+    for (std::size_t i = 0; i < pts.size(); ++i) {
+        const float d = std::hypot(pts[i].x - nx, pts[i].y - ny);
+        if (d < best_dist) {
+            best_dist = d;
+            best_idx  = static_cast<int>(i);
+        }
+    }
+
+    if (best_idx >= 0) {
+        m_active_curve_pt = best_idx;
+    } else if (pts.size() < edit::kMAX_CURVE_POINTS) {
+        const float cx = std::clamp(nx, kCURVE_MIN_X_GAP, 1.0f - kCURVE_MIN_X_GAP);
+        auto it        = std::ranges::lower_bound(pts, cx, {}, &edit::CurvePoint::x);
+        if (it != pts.end() && std::abs(it->x - cx) < kCURVE_MIN_X_GAP) {
+            m_active_curve_pt = static_cast<int>(it - pts.begin());
+        } else {
+            auto inserted     = pts.insert(it, edit::CurvePoint{cx, ny});
+            m_active_curve_pt = static_cast<int>(inserted - pts.begin());
+        }
+    }
+
+    sync_edit_curves_ui();
+    refresh_edited_pixels(*pane, /*use_base_cache=*/true);
+}
+
+void AppController::on_curve_point_move(float x, float y) {
+    auto* pane = find_pane(m_edit_pane_id);
+    if (!pane || m_active_edit_tool != EditTool::Curves || m_active_curve_pt < 0)
+        return;
+
+    const auto p  = m_window->get_edit_params();
+    const auto ch = static_cast<std::size_t>(std::clamp(p.curves_channel, 0, 3));
+    auto& pts     = m_draft_curves.channels[ch];
+    const auto idx = static_cast<std::size_t>(m_active_curve_pt);
+    if (idx >= pts.size())
+        return;
+
+    float min_x = 0.0f;
+    float max_x = 1.0f;
+    if (idx == 0) {
+        max_x = pts.size() > 1 ? std::max(0.0f, pts[1].x - kCURVE_MIN_X_GAP) : 0.0f;
+    } else if (idx + 1 == pts.size()) {
+        min_x = pts.size() > 1 ? std::min(1.0f, pts[idx - 1].x + kCURVE_MIN_X_GAP) : 1.0f;
+    } else {
+        min_x = pts[idx - 1].x + kCURVE_MIN_X_GAP;
+        max_x = pts[idx + 1].x - kCURVE_MIN_X_GAP;
+    }
+
+    pts[idx].x = std::clamp(x, min_x, std::max(min_x, max_x));
+    pts[idx].y = std::clamp(y, 0.0f, 1.0f);
+
+    sync_edit_curves_ui();
+    refresh_edited_pixels(*pane, /*use_base_cache=*/true);
+}
+
+void AppController::on_curve_point_up() {
+    m_active_curve_pt = -1;
+}
+
+void AppController::on_curve_point_remove(float x, float y) {
+    auto* pane = find_pane(m_edit_pane_id);
+    if (!pane || m_active_edit_tool != EditTool::Curves)
+        return;
+
+    const auto p  = m_window->get_edit_params();
+    const auto ch = static_cast<std::size_t>(std::clamp(p.curves_channel, 0, 3));
+    auto& pts     = m_draft_curves.channels[ch];
+    if (pts.size() <= 2)
+        return;
+
+    int best_idx    = -1;
+    float best_dist = kCURVE_HIT_RADIUS * 1.4f;
+    for (std::size_t i = 1; i + 1 < pts.size(); ++i) {
+        const float d = std::hypot(pts[i].x - x, pts[i].y - y);
+        if (d < best_dist) {
+            best_dist = d;
+            best_idx  = static_cast<int>(i);
+        }
+    }
+    if (best_idx < 0)
+        return;
+
+    pts.erase(pts.begin() + best_idx);
+    m_active_curve_pt = -1;
+    sync_edit_curves_ui();
+    refresh_edited_pixels(*pane, /*use_base_cache=*/true);
+}
+
+void AppController::on_levels_space_changed(EditColorSpace space) {
+    auto* pane = find_pane(m_edit_pane_id);
+    if (!pane || m_active_edit_tool != EditTool::Levels)
+        return;
+    auto p           = m_window->get_edit_params();
+    p.levels_space   = space;
+    p.levels_channel = 0;
+    m_window->set_edit_params(p);
+
+    m_draft_levels.reset_all();
+    m_draft_levels.space = to_edit_color_space(space);
+    sync_edit_levels_ui();
+    refresh_edited_pixels(*pane, /*use_base_cache=*/true);
+}
+
+void AppController::on_levels_channel_changed(int channel) {
+    if (m_active_edit_tool != EditTool::Levels)
+        return;
+    auto p           = m_window->get_edit_params();
+    p.levels_channel = std::clamp(channel, 0, 3);
+    m_window->set_edit_params(p);
+    sync_edit_levels_ui();
+}
+
+void AppController::handle_undo() {
+    auto& pane = focused_pane();
+    if (has_active_edit_preview(pane)) {
+        reset_active_edit();
+        return;
+    }
+    if (pane.doc && edit_history(pane).undo()) {
+        refresh_edited_pixels(pane, /*use_base_cache=*/false);
+        if (m_active_edit_tool != EditTool::None && m_edit_pane_id == pane.id) {
+            rebuild_edit_base_cache(pane);
+            if (m_active_edit_tool == EditTool::Curves)
+                sync_edit_curves_ui();
+            else if (m_active_edit_tool == EditTool::Levels)
+                sync_edit_levels_ui();
+            else if (m_active_edit_tool == EditTool::Crop)
+                on_crop_changed(0.0f, 0.0f, 1.0f, 1.0f);
+        }
+        return;
+    }
+    undo_last_rating();
+}
+
+void AppController::handle_redo() {
+    auto& pane = focused_pane();
+    if (pane.doc && edit_history(pane).redo()) {
+        refresh_edited_pixels(pane, /*use_base_cache=*/false);
+        if (m_active_edit_tool != EditTool::None && m_edit_pane_id == pane.id) {
+            rebuild_edit_base_cache(pane);
+            if (m_active_edit_tool == EditTool::Curves)
+                sync_edit_curves_ui();
+            else if (m_active_edit_tool == EditTool::Levels)
+                sync_edit_levels_ui();
+            else if (m_active_edit_tool == EditTool::Crop)
+                on_crop_changed(0.0f, 0.0f, 1.0f, 1.0f);
+        }
+    }
+}
+
+void AppController::confirm_discard_edits(SplitPane& pane, std::function<void()> action) {
+    if (!has_unsaved_edits(pane)) {
+        action();
+        return;
+    }
+    m_pending_discard_action = std::move(action);
+    m_window->set_discard_confirm_open(true);
+}
+
+void AppController::on_discard_confirmed() {
+    m_window->set_discard_confirm_open(false);
+    auto action = std::move(m_pending_discard_action);
+    m_pending_discard_action = {};
+    if (action)
+        action();
+}
+
+void AppController::on_discard_cancelled() {
+    m_window->set_discard_confirm_open(false);
+    m_pending_discard_action = {};
 }
 
 // ---- Slideshow & Fullscreen ----
@@ -2308,26 +3398,42 @@ void AppController::toggle_slideshow() {
         stop_slideshow();
         return;
     }
-    const auto& pane = focused_pane();
-    if (!pane.doc)
+    const auto& pane    = focused_pane();
+    auto start_slideshow = [this](std::shared_ptr<const colors::RgbaBuffer> px) {
+        if (!px || !px->valid())
+            return;
+        m_slideshow_active          = true;
+        m_slideshow_prev_fullscreen = m_window_state->is_fullscreen();
+        m_slideshow_cur_image       = to_slint_image(*px);
+        m_slideshow_prev_image      = slint::Image();
+        m_slideshow_prev_zoom       = 1.0f;
+        m_slideshow_slide_start     = std::chrono::steady_clock::now();
+
+        m_window->set_slideshow_current_image(m_slideshow_cur_image);
+        m_window->set_slideshow_prev_image(slint::Image());
+        m_window->set_slideshow_fade(1.0f);
+        m_window->set_slideshow_zoom(kSLIDESHOW_ZOOM_START);
+        m_window->set_slideshow_prev_zoom(1.0f);
+        m_window->set_slideshow_active(true);
+
+        m_window_state->set_fullscreen(true);
+        m_window->set_is_fullscreen(true);
+    };
+
+    if (gpu_edits_enabled(pane) && has_gpu_edits(pane)) {
+        const int pid  = pane.id;
+        const auto gen = pane.doc_gen;
+        m_gpu->read_edited(pid, [this, pid, gen, start_slideshow](std::shared_ptr<const colors::RgbaBuffer> edited) {
+            if (m_slideshow_active)
+                return;
+            auto* p = find_pane(pid);
+            if (!p || !p->doc || p->doc_gen != gen || pid != m_focused_pane_id)
+                return;
+            start_slideshow((edited && edited->valid()) ? std::move(edited) : cpu_edited_pixels(*p));
+        });
         return;
-
-    m_slideshow_active          = true;
-    m_slideshow_prev_fullscreen = m_window_state->is_fullscreen();
-    m_slideshow_cur_image       = to_slint_image(pane.doc->pixels());
-    m_slideshow_prev_image      = slint::Image();
-    m_slideshow_prev_zoom       = 1.0f;
-    m_slideshow_slide_start     = std::chrono::steady_clock::now();
-
-    m_window->set_slideshow_current_image(m_slideshow_cur_image);
-    m_window->set_slideshow_prev_image(slint::Image());
-    m_window->set_slideshow_fade(1.0f);
-    m_window->set_slideshow_zoom(kSLIDESHOW_ZOOM_START);
-    m_window->set_slideshow_prev_zoom(1.0f);
-    m_window->set_slideshow_active(true);
-
-    m_window_state->set_fullscreen(true);
-    m_window->set_is_fullscreen(true);
+    }
+    start_slideshow(active_pixels(pane));
 }
 
 void AppController::stop_slideshow() {
@@ -2379,6 +3485,18 @@ void AppController::toggle_fullscreen() {
 }
 
 void AppController::handle_escape() {
+    if (m_window->get_discard_confirm_open()) {
+        on_discard_cancelled();
+        return;
+    }
+    if (m_window->get_advanced_settings_open()) {
+        m_window->set_advanced_settings_open(false);
+        return;
+    }
+    if (m_active_edit_tool != EditTool::None) {
+        close_edit_tool(/*restore_pixels=*/true);
+        return;
+    }
     if (m_slideshow_active) {
         stop_slideshow();
         return;
@@ -2670,15 +3788,35 @@ void AppController::apply_main_document(SplitPane& pane, MainLoadResult&& res) {
 }
 
 void AppController::present_document(SplitPane& pane, bool preserve_view) {
-    pane.scopes_on_cpu = false;
+    pane.scopes_on_cpu     = false;
+    pane.edits_on_cpu      = false;
+    pane.gpu_hover_pixels.reset();
+    pane.gpu_hover_gen     = 0;
+    pane.gpu_hover_pending = false;
+    const auto& actions    = edit_history(pane).actions();
+    const auto preview     = active_edit_preview(pane);
+    if (!gpu_edits_enabled(pane) && (!actions.empty() || preview)) {
+        pane.edited_pixels = std::make_shared<colors::RgbaBuffer>(
+            edit::apply_edit_stack(pane.doc->pixels(), actions, preview));
+    } else {
+        pane.edited_pixels.reset();
+    }
+    const auto [w, h] = active_dimensions(pane);
+
     show_document_pixels(pane);
+    if (m_gpu->usable()) {
+        if (gpu_edits_enabled(pane))
+            m_gpu->set_edits(pane.id, actions, preview);
+        else
+            m_gpu->set_edits(pane.id, {}, std::nullopt);
+    }
     update_pane_scopes(pane);
 
     if (!preserve_view) {
         if (m_remember_zoom && !pane.fit_mode) {
             const float zoom = pane.zoom_percent / 100.0f;
-            const float vx   = std::max(0.0f, (static_cast<float>(pane.doc->width()) * zoom - pane.viewport_w) / 2.0f);
-            const float vy   = std::max(0.0f, (static_cast<float>(pane.doc->height()) * zoom - pane.viewport_h) / 2.0f);
+            const float vx   = std::max(0.0f, (static_cast<float>(w) * zoom - pane.viewport_w) / 2.0f);
+            const float vy   = std::max(0.0f, (static_cast<float>(h) * zoom - pane.viewport_h) / 2.0f);
             apply_pane_view(pane, false, pane.zoom_percent, vx, vy, false);
         } else {
             apply_pane_view(pane, true, 100.0f, 0.0f, 0.0f, false);
@@ -2694,17 +3832,17 @@ void AppController::present_document(SplitPane& pane, bool preserve_view) {
         }
     }
 
-    if (pane.pano_cam.mode != PanoramaProjection::None &&
-        !is_panorama_compatible_aspect(pane.doc->width(), pane.doc->height())) {
+    if (pane.pano_cam.mode != PanoramaProjection::None && !is_panorama_compatible_aspect(w, h)) {
         pane.pano_cam         = {};
         pane.ui.panorama_mode = PanoramaMode::Disabled;
         m_gpu->set_panorama(pane.id, pane.pano_cam);
     }
 
-    pane.ui.image_width  = pane.doc->width();
-    pane.ui.image_height = pane.doc->height();
-    pane.has_transparency = std::holds_alternative<MemorySource>(pane.doc->source())
-        ? has_transparent_pixels(pane.doc->pixels())
+    pane.ui.image_width   = w;
+    pane.ui.image_height  = h;
+    const auto px_for_alpha = active_pixels(pane);
+    pane.has_transparency   = std::holds_alternative<MemorySource>(pane.doc->source())
+        ? has_transparent_pixels(px_for_alpha ? *px_for_alpha : pane.doc->pixels())
         : butil::contains(kTRANSPARENT_EXTENSIONS, source_extension_lower(pane.doc->source()));
     pane.ui.has_transparency = pane.has_transparency;
     pane.last_checker_cell   = 0;
@@ -2713,11 +3851,12 @@ void AppController::present_document(SplitPane& pane, bool preserve_view) {
     if (!pane.has_transparency)
         pane.ui.checkerboard_image = slint::Image();
     push_pane_ui(pane);
+    update_dirty_indicators(pane);
 
     if (pane.id == m_focused_pane_id) {
         m_window->set_current_filename(slint::SharedString(display_name(pane.doc->source())));
-        m_window->set_image_width(pane.doc->width());
-        m_window->set_image_height(pane.doc->height());
+        m_window->set_image_width(w);
+        m_window->set_image_height(h);
         m_window->set_panorama_mode(pane.ui.panorama_mode);
         m_window->set_interpolation_mode(
             pane.doc->should_use_nearest_neighbor() ? InterpolationMode::PixelPerfect : InterpolationMode::Regular);
@@ -2726,12 +3865,33 @@ void AppController::present_document(SplitPane& pane, bool preserve_view) {
         update_favorite_button();
 
         if (m_slideshow_active) {
-            m_slideshow_cur_image = to_slint_image(pane.doc->pixels());
-            m_window->set_slideshow_prev_image(m_slideshow_prev_image);
-            m_window->set_slideshow_prev_zoom(m_slideshow_prev_zoom);
-            m_window->set_slideshow_current_image(m_slideshow_cur_image);
-            m_window->set_slideshow_fade(m_slideshow_prev_image.size().width > 0 ? 0.0f : 1.0f);
-            m_window->set_slideshow_zoom(kSLIDESHOW_ZOOM_START);
+            if (gpu_edits_enabled(pane) && has_gpu_edits(pane)) {
+                const int pid  = pane.id;
+                const auto gen = pane.doc_gen;
+                m_gpu->read_edited(pid, [this, pid, gen](std::shared_ptr<const colors::RgbaBuffer> edited) {
+                    if (!m_slideshow_active)
+                        return;
+                    auto* p = find_pane(pid);
+                    if (!p || !p->doc || p->doc_gen != gen || pid != m_focused_pane_id)
+                        return;
+                    auto px = (edited && edited->valid()) ? std::move(edited) : cpu_edited_pixels(*p);
+                    if (!px)
+                        return;
+                    m_slideshow_cur_image = to_slint_image(*px);
+                    m_window->set_slideshow_prev_image(m_slideshow_prev_image);
+                    m_window->set_slideshow_prev_zoom(m_slideshow_prev_zoom);
+                    m_window->set_slideshow_current_image(m_slideshow_cur_image);
+                    m_window->set_slideshow_fade(m_slideshow_prev_image.size().width > 0 ? 0.0f : 1.0f);
+                    m_window->set_slideshow_zoom(kSLIDESHOW_ZOOM_START);
+                });
+            } else if (px_for_alpha) {
+                m_slideshow_cur_image = to_slint_image(*px_for_alpha);
+                m_window->set_slideshow_prev_image(m_slideshow_prev_image);
+                m_window->set_slideshow_prev_zoom(m_slideshow_prev_zoom);
+                m_window->set_slideshow_current_image(m_slideshow_cur_image);
+                m_window->set_slideshow_fade(m_slideshow_prev_image.size().width > 0 ? 0.0f : 1.0f);
+                m_window->set_slideshow_zoom(kSLIDESHOW_ZOOM_START);
+            }
         }
     }
 }
@@ -2824,8 +3984,7 @@ void AppController::refresh_metadata() {
         return;
     const auto& src = pane.doc->source();
     const auto name = display_name(src);
-    const int w     = pane.doc->width();
-    const int h     = pane.doc->height();
+    const auto [w, h] = active_dimensions(pane);
 
     auto basic = sidebar::collect_basic_metadata(src, name, w, h);
     m_window->set_current_file_size(slint::SharedString(basic.size));
@@ -2882,8 +4041,14 @@ void AppController::on_folder_row_clicked(int row) {
         m_folder_model->toggle(r);
         return;
     }
-    if (const auto p = m_folder_model->file_at(r))
-        open_path_in_pane(focused_pane(), *p);
+    if (const auto target = m_folder_model->file_at(r)) {
+        auto& pane    = focused_pane();
+        const int pid = pane.id;
+        confirm_discard_edits(pane, [this, pid, path = *target] {
+            if (auto* p = find_pane(pid))
+                open_path_in_pane(*p, path);
+        });
+    }
 }
 
 // ---- Thumbstrip (bound to focused pane) ----
@@ -3091,6 +4256,10 @@ void AppController::update_hover_info(SplitPane& pane, bool inside, int x, int y
     pane.hover_x      = x;
     pane.hover_y      = y;
     const auto* pixels = scope_pixels(pane);
+    if (inside && !pixels && gpu_edits_enabled(pane) && has_gpu_edits(pane) &&
+        (m_window->get_show_hover_info() || m_window->get_mark_current_color())) {
+        request_gpu_edited_pixels(pane);
+    }
     if (!inside || !pixels || x < 0 || y < 0 || x >= pixels->width || y >= pixels->height) {
         pane.ui.hover_info_text = slint::SharedString();
     } else if (m_window->get_show_hover_info()) {
@@ -3108,7 +4277,11 @@ void AppController::update_hover_info(SplitPane& pane, bool inside, int x, int y
 
 void AppController::update_scope_hover_marker(SplitPane& pane) {
     const auto* pixels = scope_pixels(pane);
-    const bool valid   = m_window->get_mark_current_color() && pane.hover_inside && pixels && pane.hover_x >= 0 &&
+    if (m_window->get_mark_current_color() && pane.hover_inside && !pixels && gpu_edits_enabled(pane) &&
+        has_gpu_edits(pane)) {
+        request_gpu_edited_pixels(pane);
+    }
+    const bool valid = m_window->get_mark_current_color() && pane.hover_inside && pixels && pane.hover_x >= 0 &&
         pane.hover_y >= 0 && pane.hover_x < pixels->width && pane.hover_y < pixels->height;
     if (!valid) {
         pane.ui.histogram_marker_visible   = false;
@@ -3142,9 +4315,9 @@ void AppController::update_scope_hover_marker(SplitPane& pane) {
 }
 
 void AppController::show_document_pixels(SplitPane& pane) {
-    if (!pane.doc)
+    auto pixels = active_pixels(pane);
+    if (!pixels)
         return;
-    auto pixels       = pane.doc->pixels_shared();
     pane.shown_pixels = pixels;
     if (m_gpu->usable()) {
         m_gpu->set_source(pane.id, std::move(pixels));
@@ -3177,7 +4350,8 @@ view::ViewInputs AppController::view_inputs_for(const SplitPane& pane) const {
 }
 
 std::optional<std::pair<int, int>> AppController::checker_area(const SplitPane& pane) const {
-    if (!pane.doc)
+    const auto [iw, ih] = active_dimensions(pane);
+    if (iw <= 0 || ih <= 0)
         return std::nullopt;
     const float vw = pane.viewport_w;
     const float vh = pane.viewport_h;
@@ -3186,10 +4360,6 @@ std::optional<std::pair<int, int>> AppController::checker_area(const SplitPane& 
             return std::nullopt;
         return std::pair{static_cast<int>(std::ceil(vw)), static_cast<int>(std::ceil(vh))};
     }
-    const int iw = pane.doc->width();
-    const int ih = pane.doc->height();
-    if (iw <= 0 || ih <= 0)
-        return std::nullopt;
     float zoom_frac = pane.zoom_percent / 100.0f;
     if (pane.fit_mode && vw > 0.0f && vh > 0.0f)
         zoom_frac = std::min(vw / static_cast<float>(iw), vh / static_cast<float>(ih));
@@ -3202,9 +4372,51 @@ bool AppController::scopes_on_cpu(const SplitPane& pane) const {
 }
 
 const colors::RgbaBuffer* AppController::scope_pixels(const SplitPane& pane) const {
-    if (!pane.doc)
+    if (pane.doc && gpu_edits_enabled(pane) && has_gpu_edits(pane)) {
+        if (pane.gpu_hover_pixels && pane.gpu_hover_pixels->valid() && pane.gpu_hover_gen == pane.doc_gen)
+            return pane.gpu_hover_pixels.get();
         return nullptr;
-    return pane.shown_pixels ? pane.shown_pixels.get() : &pane.doc->pixels();
+    }
+    if (pane.shown_pixels)
+        return pane.shown_pixels.get();
+    if (pane.edited_pixels)
+        return pane.edited_pixels.get();
+    return pane.doc ? &pane.doc->pixels() : nullptr;
+}
+
+void AppController::request_gpu_edited_pixels(SplitPane& pane) {
+    if (!pane.doc || !gpu_edits_enabled(pane) || !has_gpu_edits(pane))
+        return;
+    if (pane.gpu_hover_pixels && pane.gpu_hover_pixels->valid() && pane.gpu_hover_gen == pane.doc_gen)
+        return;
+    if (pane.gpu_hover_pending)
+        return;
+    pane.gpu_hover_pending = true;
+    const int pid          = pane.id;
+    const auto gen         = pane.doc_gen;
+    m_gpu->read_edited(pid, [this, pid, gen](std::shared_ptr<const colors::RgbaBuffer> edited) {
+        auto* p = find_pane(pid);
+        if (!p)
+            return;
+        p->gpu_hover_pending = false;
+        if (!p->doc || p->doc_gen != gen)
+            return;
+        if (edited && edited->valid()) {
+            p->gpu_hover_pixels = std::move(edited);
+            p->gpu_hover_gen    = gen;
+        } else {
+            p->gpu_hover_pixels = cpu_edited_pixels(*p);
+            p->gpu_hover_gen    = gen;
+        }
+        if (scopes_on_cpu(*p)) {
+            update_histogram_overlay(*p);
+            update_vectorscope_overlay(*p);
+        }
+        if (p->hover_inside)
+            update_hover_info(*p, p->hover_inside, p->hover_x, p->hover_y);
+        else
+            update_scope_hover_marker(*p);
+    });
 }
 
 void AppController::note_shown_pixels(SplitPane& pane, std::shared_ptr<const colors::RgbaBuffer> pixels) {
@@ -3219,6 +4431,8 @@ void AppController::note_shown_pixels(SplitPane& pane, std::shared_ptr<const col
 
 void AppController::update_pane_scopes(SplitPane& pane) {
     if (scopes_on_cpu(pane)) {
+        if (gpu_edits_enabled(pane) && has_gpu_edits(pane) && !scope_pixels(pane))
+            request_gpu_edited_pixels(pane);
         update_histogram_overlay(pane);
         update_vectorscope_overlay(pane);
         return;
@@ -3275,8 +4489,12 @@ void AppController::apply_histogram_overlay(SplitPane& pane, const channel::Hist
 
 void AppController::drop_display_pixels(SplitPane& pane) {
     pane.shown_pixels.reset();
+    pane.gpu_hover_pixels.reset();
+    pane.gpu_hover_gen     = 0;
+    pane.gpu_hover_pending = false;
     pane.histogram_counts.reset();
     pane.histogram_max_count = 0;
+    m_gpu->set_edits(pane.id, {}, std::nullopt);
     m_gpu->set_source(pane.id, nullptr);
     update_scope_hover_marker(pane);
 }

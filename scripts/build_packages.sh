@@ -14,6 +14,10 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+version_file="$root/VERSION"
+[[ -f "$version_file" ]] || { echo "error: missing version file '$version_file'" >&2; exit 1; }
+version="$(tr -d '[:space:]' < "$version_file")"
+[[ -n "$version" ]] || { echo "error: empty version in '$version_file'" >&2; exit 1; }
 app_id="bowsers_image_viewer"
 metainfo="io.github.Bowserinator.BowsersImageViewer.metainfo.xml"
 build_dir="${BUILD_DIR:-$root/build-package}"
@@ -99,6 +103,30 @@ verify() {
         echo "error: the desktop entry in $package does not reference icon '$app_id'" >&2
         exit 1
     fi
+    if ! grep -q "version=\"$version\"" "$tree/usr/share/metainfo/$metainfo"; then
+        echo "error: metainfo in $package does not match version '$version'" >&2
+        exit 1
+    fi
+    case "$package" in
+        *.deb)
+            local pkg_ver
+            pkg_ver="$(dpkg-deb -f "$package" Version)"
+            if [[ "$pkg_ver" != "$version" && "$pkg_ver" != "$version-"* ]]; then
+                echo "error: $package has version '$pkg_ver', expected '$version'" >&2
+                exit 1
+            fi
+            ;;
+        *.rpm)
+            if command -v rpm >/dev/null; then
+                local pkg_ver
+                pkg_ver="$(rpm -qp --qf '%{VERSION}' "$package" 2>/dev/null)"
+                if [[ "$pkg_ver" != "$version" ]]; then
+                    echo "error: $package has version '$pkg_ver', expected '$version'" >&2
+                    exit 1
+                fi
+            fi
+            ;;
+    esac
     if readelf -d "$tree/usr/bin/$app_id" | grep -q 'libslint_cpp'; then
         echo "error: $package needs libslint_cpp, which it does not ship" >&2
         exit 1
@@ -126,7 +154,7 @@ mkdir -p "$out_dir"
 for format in "${formats[@]}"; do
     work_dir="$build_dir/cpack-$format"
     rm -rf "$work_dir"
-    cpack --config "$build_dir/CPackConfig.cmake" -G "${format^^}" -B "$work_dir"
+    cpack --config "$build_dir/CPackConfig.cmake" -G "${format^^}" -B "$work_dir" -D CPACK_PACKAGE_VERSION="$version"
 
     package="$(find "$work_dir" -maxdepth 1 -name "*.$format" -print -quit)"
     [[ -n "$package" ]] || { echo "error: cpack produced no .$format file" >&2; exit 1; }

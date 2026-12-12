@@ -30,6 +30,7 @@
 namespace biv {
 namespace {
 
+#if !defined(_WIN32)
 bool has_listed_extension_sv(std::string_view name, bool include_videos, bool include_art) {
     const auto dot = name.rfind('.');
     if (dot == std::string_view::npos || dot == 0 || name.size() - dot > 8)
@@ -37,8 +38,7 @@ bool has_listed_extension_sv(std::string_view name, bool include_videos, bool in
     const auto ext = butil::lower(name.substr(dot));
     return is_supported_extension(ext, include_videos, include_art);
 }
-
-#if defined(_WIN32)
+#else
 bool has_listed_extension_w(std::wstring_view name, bool include_videos, bool include_art) {
     const auto dot = name.rfind(L'.');
     if (dot == std::wstring_view::npos || dot == 0 || name.size() - dot > 8)

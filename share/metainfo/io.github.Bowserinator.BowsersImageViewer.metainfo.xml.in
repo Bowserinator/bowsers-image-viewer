@@ -32,5 +32,8 @@
   <provides>
     <binary>bowsers_image_viewer</binary>
   </provides>
+  <releases>
+    <release version="@BIV_VERSION@" date="@BIV_BUILD_DATE@"/>
+  </releases>
   <content_rating type="oars-1.1"/>
 </component>

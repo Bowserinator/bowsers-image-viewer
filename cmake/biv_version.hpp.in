@@ -1,0 +1,3 @@
+#pragma once
+
+#define BIV_APP_VERSION "@BIV_VERSION@"

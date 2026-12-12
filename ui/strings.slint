@@ -47,6 +47,15 @@ export global Strings {
     out property <string> copied-location: @tr("Copied location to clipboard");
     out property <string> recursive-limit-reached: @tr("Recursive search limit reached (100,000 files)");
 
+    // ---- Save As & Editing ----
+    out property <string> save-dialog-title: @tr("Save image copy as");
+    out property <string> save-overwrite-blocked: @tr("Cannot overwrite the open image; choose a different file name");
+    out property <string> save-unsupported-format: @tr("Unsupported image format for saving");
+    out property <string> save-failed: @tr("Failed to save image");
+    pure public function save-succeeded(name: string) -> string {
+        return @tr("Saved copy to {}", name);
+    }
+
     // ---- Rating toasts ----
     out property <string> rated: @tr("Rated");
     out property <string> undo: @tr("UNDO");

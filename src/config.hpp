@@ -5,12 +5,22 @@
 #include <cstdint>
 #include <string_view>
 
+#if defined(__has_include)
+#if __has_include("biv_version.hpp")
+#include "biv_version.hpp"
+#endif
+#endif
+
 namespace biv {
 
 // ---- App metadata ----
 inline constexpr std::string_view kAPP_NAME    = "Bowser's Image Viewer";
 inline constexpr std::string_view kAPP_ID      = "bowsers_image_viewer";
-inline constexpr std::string_view kAPP_VERSION = "1.0.0";
+#ifdef BIV_APP_VERSION
+inline constexpr std::string_view kAPP_VERSION = BIV_APP_VERSION;
+#else
+inline constexpr std::string_view kAPP_VERSION = "0.0.0-dev";
+#endif
 
 // ---- Image extensions (single source of truth) ----
 // Both directory_model.cpp and archive_source.cpp must use this list.

@@ -1,0 +1,336 @@
+// Interactive crop overlay with corner/edge dragging, Shift aspect lock, and rule-of-thirds grid.
+
+import { Palette, Metrics } from "../theme.slint";
+
+export component CropOverlay inherits Rectangle {
+    in property <length> img-x: 0px;
+    in property <length> img-y: 0px;
+    in property <length> img-w: 1px;
+    in property <length> img-h: 1px;
+    in property <int> pixel-width: 0;
+    in property <int> pixel-height: 0;
+    in property <bool> shift-held: false;
+
+    in-out property <float> crop-x: 0;
+    in-out property <float> crop-y: 0;
+    in-out property <float> crop-w: 1;
+    in-out property <float> crop-h: 1;
+
+    callback crop-changed(float, float, float, float);
+
+    property <float> min-frac: 0.02;
+    property <length> safe-w: max(1px, root.img-w);
+    property <length> safe-h: max(1px, root.img-h);
+    property <length> box-x: root.img-x + root.crop-x * root.safe-w;
+    property <length> box-y: root.img-y + root.crop-y * root.safe-h;
+    property <length> box-w: root.crop-w * root.safe-w;
+    property <length> box-h: root.crop-h * root.safe-h;
+    property <length> handle-sz: 12px;
+    property <length> edge-len: 20px;
+    property <length> edge-thick: 4px;
+    property <color> mask-color: #00000099;
+    property <color> guide-color: #ffffff70;
+    property <int> sel-w: max(1, round(root.crop-w * root.pixel-width));
+    property <int> sel-h: max(1, round(root.crop-h * root.pixel-height));
+
+    // Drag modes: 0=none, 1=move, 2=nw, 3=ne, 4=sw, 5=se, 6=n, 7=s, 8=w, 9=e
+    property <int> drag-mode: 0;
+    property <length> drag-origin-x: 0px;
+    property <length> drag-origin-y: 0px;
+    property <float> start-cx: 0;
+    property <float> start-cy: 0;
+    property <float> start-cw: 1;
+    property <float> start-ch: 1;
+    property <float> start-aspect: 1;
+
+    function update-crop(nx: float, ny: float, nw: float, nh: float) {
+        let cw = max(root.min-frac, min(1.0, nw));
+        let ch = max(root.min-frac, min(1.0, nh));
+        let cx = max(0.0, min(1.0 - cw, nx));
+        let cy = max(0.0, min(1.0 - ch, ny));
+        root.crop-x = cx;
+        root.crop-y = cy;
+        root.crop-w = cw;
+        root.crop-h = ch;
+        root.crop-changed(cx, cy, cw, ch);
+    }
+
+    function apply-drag(dx: float, dy: float) {
+        let x0 = root.start-cx;
+        let y0 = root.start-cy;
+        let x1 = root.start-cx + root.start-cw;
+        let y1 = root.start-cy + root.start-ch;
+        let px-aspect = max(0.001, (root.pixel-width > 0 && root.pixel-height > 0)
+            ? (root.pixel-width * 1.0) / (root.pixel-height * 1.0) : 1.0);
+
+        if (root.drag-mode == 1) {
+            root.update-crop(x0 + dx, y0 + dy, root.start-cw, root.start-ch);
+            return;
+        }
+        if (root.drag-mode == 6) {
+            let ny = max(0.0, min(y1 - root.min-frac, y0 + dy));
+            root.update-crop(x0, ny, x1 - x0, y1 - ny);
+            return;
+        }
+        if (root.drag-mode == 7) {
+            let ny1 = max(y0 + root.min-frac, min(1.0, y1 + dy));
+            root.update-crop(x0, y0, x1 - x0, ny1 - y0);
+            return;
+        }
+        if (root.drag-mode == 8) {
+            let nx = max(0.0, min(x1 - root.min-frac, x0 + dx));
+            root.update-crop(nx, y0, x1 - nx, y1 - y0);
+            return;
+        }
+        if (root.drag-mode == 9) {
+            let nx1 = max(x0 + root.min-frac, min(1.0, x1 + dx));
+            root.update-crop(x0, y0, nx1 - x0, y1 - y0);
+            return;
+        }
+
+        // Corner drags (nw=2, ne=3, sw=4, se=5) with optional Shift aspect-ratio lock.
+        let anchor-x = (root.drag-mode == 2 || root.drag-mode == 4) ? x1 : x0;
+        let anchor-y = (root.drag-mode == 2 || root.drag-mode == 3) ? y1 : y0;
+        let moving-x = (root.drag-mode == 2 || root.drag-mode == 4)
+            ? max(0.0, min(anchor-x - root.min-frac, x0 + dx))
+            : max(anchor-x + root.min-frac, min(1.0, x1 + dx));
+        let moving-y = (root.drag-mode == 2 || root.drag-mode == 3)
+            ? max(0.0, min(anchor-y - root.min-frac, y0 + dy))
+            : max(anchor-y + root.min-frac, min(1.0, y1 + dy));
+
+        let raw-w = abs(moving-x - anchor-x);
+        let raw-h = abs(moving-y - anchor-y);
+
+        if (root.shift-held) {
+            let target-norm-ratio = root.start-aspect / px-aspect;
+            let max-w = (root.drag-mode == 2 || root.drag-mode == 4) ? anchor-x : (1.0 - anchor-x);
+            let max-h = (root.drag-mode == 2 || root.drag-mode == 3) ? anchor-y : (1.0 - anchor-y);
+            let cand-w = min(max-w, max(root.min-frac, raw-w));
+            let cand-h = cand-w / max(0.001, target-norm-ratio);
+            let fit-h = min(max-h, max(root.min-frac, cand-h));
+            let fit-w = min(max-w, fit-h * target-norm-ratio);
+            let final-h = min(max-h, fit-w / max(0.001, target-norm-ratio));
+            let final-x = (root.drag-mode == 2 || root.drag-mode == 4) ? (anchor-x - fit-w) : anchor-x;
+            let final-y = (root.drag-mode == 2 || root.drag-mode == 3) ? (anchor-y - final-h) : anchor-y;
+            root.update-crop(final-x, final-y, fit-w, final-h);
+        } else {
+            let final-x = min(anchor-x, moving-x);
+            let final-y = min(anchor-y, moving-y);
+            root.update-crop(final-x, final-y, raw-w, raw-h);
+        }
+    }
+
+    function hit-mode(mx: length, my: length) -> int {
+        let hit = 14px;
+        let near-l = abs(mx - root.box-x) <= hit;
+        let near-r = abs(mx - (root.box-x + root.box-w)) <= hit;
+        let near-t = abs(my - root.box-y) <= hit;
+        let near-b = abs(my - (root.box-y + root.box-h)) <= hit;
+
+        if (near-l && near-t) { return 2; }
+        if (near-r && near-t) { return 3; }
+        if (near-l && near-b) { return 4; }
+        if (near-r && near-b) { return 5; }
+        if (near-t && mx >= root.box-x && mx <= root.box-x + root.box-w) { return 6; }
+        if (near-b && mx >= root.box-x && mx <= root.box-x + root.box-w) { return 7; }
+        if (near-l && my >= root.box-y && my <= root.box-y + root.box-h) { return 8; }
+        if (near-r && my >= root.box-y && my <= root.box-y + root.box-h) { return 9; }
+        if (mx >= root.box-x && mx <= root.box-x + root.box-w && my >= root.box-y && my <= root.box-y + root.box-h) {
+            return 1;
+        }
+        return 0;
+    }
+
+    // Dimmed regions outside the active crop rectangle.
+    Rectangle {
+        x: root.img-x;
+        y: root.img-y;
+        width: root.img-w;
+        height: max(0px, root.box-y - root.img-y);
+        background: root.mask-color;
+    }
+    Rectangle {
+        x: root.img-x;
+        y: root.box-y + root.box-h;
+        width: root.img-w;
+        height: max(0px, (root.img-y + root.img-h) - (root.box-y + root.box-h));
+        background: root.mask-color;
+    }
+    Rectangle {
+        x: root.img-x;
+        y: root.box-y;
+        width: max(0px, root.box-x - root.img-x);
+        height: root.box-h;
+        background: root.mask-color;
+    }
+    Rectangle {
+        x: root.box-x + root.box-w;
+        y: root.box-y;
+        width: max(0px, (root.img-x + root.img-w) - (root.box-x + root.box-w));
+        height: root.box-h;
+        background: root.mask-color;
+    }
+
+    // Crop frame and rule-of-thirds guides.
+    Rectangle {
+        x: root.box-x;
+        y: root.box-y;
+        width: root.box-w;
+        height: root.box-h;
+        border-width: 1px;
+        border-color: #ffffff;
+
+        Rectangle {
+            x: parent.width / 3;
+            y: 0px;
+            width: 1px;
+            height: parent.height;
+            background: root.guide-color;
+        }
+        Rectangle {
+            x: parent.width * 2 / 3;
+            y: 0px;
+            width: 1px;
+            height: parent.height;
+            background: root.guide-color;
+        }
+        Rectangle {
+            x: 0px;
+            y: parent.height / 3;
+            width: parent.width;
+            height: 1px;
+            background: root.guide-color;
+        }
+        Rectangle {
+            x: 0px;
+            y: parent.height * 2 / 3;
+            width: parent.width;
+            height: 1px;
+            background: root.guide-color;
+        }
+    }
+
+    // Corner handles.
+    Rectangle {
+        x: root.box-x - 2px;
+        y: root.box-y - 2px;
+        width: root.handle-sz;
+        height: root.handle-sz;
+        background: Palette.accent;
+        border-width: 1px;
+        border-color: #ffffff;
+    }
+    Rectangle {
+        x: root.box-x + root.box-w - root.handle-sz + 2px;
+        y: root.box-y - 2px;
+        width: root.handle-sz;
+        height: root.handle-sz;
+        background: Palette.accent;
+        border-width: 1px;
+        border-color: #ffffff;
+    }
+    Rectangle {
+        x: root.box-x - 2px;
+        y: root.box-y + root.box-h - root.handle-sz + 2px;
+        width: root.handle-sz;
+        height: root.handle-sz;
+        background: Palette.accent;
+        border-width: 1px;
+        border-color: #ffffff;
+    }
+    Rectangle {
+        x: root.box-x + root.box-w - root.handle-sz + 2px;
+        y: root.box-y + root.box-h - root.handle-sz + 2px;
+        width: root.handle-sz;
+        height: root.handle-sz;
+        background: Palette.accent;
+        border-width: 1px;
+        border-color: #ffffff;
+    }
+
+    // Edge midpoint handles.
+    Rectangle {
+        x: root.box-x + root.box-w / 2 - root.edge-len / 2;
+        y: root.box-y - root.edge-thick / 2;
+        width: root.edge-len;
+        height: root.edge-thick;
+        background: #ffffff;
+    }
+    Rectangle {
+        x: root.box-x + root.box-w / 2 - root.edge-len / 2;
+        y: root.box-y + root.box-h - root.edge-thick / 2;
+        width: root.edge-len;
+        height: root.edge-thick;
+        background: #ffffff;
+    }
+    Rectangle {
+        x: root.box-x - root.edge-thick / 2;
+        y: root.box-y + root.box-h / 2 - root.edge-len / 2;
+        width: root.edge-thick;
+        height: root.edge-len;
+        background: #ffffff;
+    }
+    Rectangle {
+        x: root.box-x + root.box-w - root.edge-thick / 2;
+        y: root.box-y + root.box-h / 2 - root.edge-len / 2;
+        width: root.edge-thick;
+        height: root.edge-len;
+        background: #ffffff;
+    }
+
+    // Live dimensions badge.
+    Rectangle {
+        x: max(4px, min(root.width - self.width - 4px, root.box-x + 6px));
+        y: max(4px, min(root.height - self.height - 4px, root.box-y + 6px));
+        width: dim-label.preferred-width + 10px;
+        height: dim-label.preferred-height + 4px;
+        background: #000000b8;
+
+        dim-label := Text {
+            x: 5px;
+            y: 2px;
+            text: root.sel-w + " × " + root.sel-h;
+            color: #ffffff;
+            font-family: "IBM Plex Mono";
+            font-size: Metrics.font-size-xs;
+        }
+    }
+
+    crop-touch := TouchArea {
+        property <int> hover-mode: root.hit-mode(self.mouse-x, self.mouse-y);
+        mouse-cursor: root.drag-mode != 0
+            ? (root.drag-mode == 1 ? MouseCursor.move
+                : (root.drag-mode == 2 || root.drag-mode == 5) ? MouseCursor.nwse-resize
+                : (root.drag-mode == 3 || root.drag-mode == 4) ? MouseCursor.nesw-resize
+                : (root.drag-mode == 6 || root.drag-mode == 7) ? MouseCursor.ns-resize
+                : MouseCursor.ew-resize)
+            : (self.hover-mode == 1 ? MouseCursor.move
+                : (self.hover-mode == 2 || self.hover-mode == 5) ? MouseCursor.nwse-resize
+                : (self.hover-mode == 3 || self.hover-mode == 4) ? MouseCursor.nesw-resize
+                : (self.hover-mode == 6 || self.hover-mode == 7) ? MouseCursor.ns-resize
+                : (self.hover-mode == 8 || self.hover-mode == 9) ? MouseCursor.ew-resize
+                : MouseCursor.default);
+
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                let mode = root.hit-mode(self.mouse-x, self.mouse-y);
+                root.drag-mode = mode;
+                root.drag-origin-x = self.mouse-x;
+                root.drag-origin-y = self.mouse-y;
+                root.start-cx = root.crop-x;
+                root.start-cy = root.crop-y;
+                root.start-cw = root.crop-w;
+                root.start-ch = root.crop-h;
+                let px-aspect = max(0.001, (root.pixel-width > 0 && root.pixel-height > 0)
+                    ? (root.pixel-width * 1.0) / (root.pixel-height * 1.0) : 1.0);
+                root.start-aspect = max(0.05, (root.crop-w * px-aspect) / max(0.001, root.crop-h));
+            } else if (e.kind == PointerEventKind.move && root.drag-mode != 0) {
+                let dx = (self.mouse-x - root.drag-origin-x) / root.safe-w;
+                let dy = (self.mouse-y - root.drag-origin-y) / root.safe-h;
+                root.apply-drag(dx, dy);
+            } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                root.drag-mode = 0;
+            }
+        }
+    }
+}

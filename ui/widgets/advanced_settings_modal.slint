@@ -1,0 +1,188 @@
+// Centered modal displaying grouped advanced settings.
+
+import { Palette, Metrics } from "../theme.slint";
+import { SquareCheck } from "square_check.slint";
+import { PanelActionButton } from "floating_panel.slint";
+
+component SectionHeader inherits Text {
+    color: Palette.fg-muted;
+    font-size: Metrics.font-size-xs;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+}
+
+component SettingCheckRow inherits VerticalLayout {
+    in property <string> label;
+    in property <string> description;
+    in property <bool> checked;
+    callback toggled(bool);
+
+    spacing: 2px;
+
+    SquareCheck {
+        text: root.label;
+        checked: root.checked;
+        toggled(c) => { root.toggled(c); }
+    }
+
+    HorizontalLayout {
+        padding-left: 22px;
+        Text {
+            text: root.description;
+            color: Palette.fg-muted;
+            font-size: Metrics.font-size-xs;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component AdvancedSettingsModal inherits Rectangle {
+    in property <bool> only-images: false;
+    in property <bool> load-art-files: true;
+    in property <bool> find-recursive: false;
+    in property <bool> reverse-panorama-pitch: true;
+
+    callback only-images-toggled(bool);
+    callback load-art-files-toggled(bool);
+    callback find-recursive-toggled(bool);
+    callback reverse-panorama-pitch-toggled(bool);
+    callback closed();
+
+    background: #00000080;
+
+    TouchArea {
+        clicked => { root.closed(); }
+    }
+
+    card := Rectangle {
+        width: min(400px, root.width - 32px);
+        height: content.preferred-height + 2 * Metrics.border-width;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Palette.bg-panel;
+        border-width: Metrics.border-width;
+        border-color: Palette.border-strong;
+
+        TouchArea { }
+
+        content := VerticalLayout {
+            padding: Metrics.border-width;
+
+            HorizontalLayout {
+                padding-left: Metrics.spacing-md;
+                padding-right: Metrics.spacing-sm;
+                padding-top: Metrics.spacing-sm;
+                padding-bottom: Metrics.spacing-sm;
+                alignment: space-between;
+
+                Text {
+                    text: @tr("Advanced settings");
+                    color: Palette.fg-primary;
+                    font-size: Metrics.font-size-md;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    background: close-touch.has-hover ? Palette.bg-panel-alt : transparent;
+
+                    close-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.closed(); }
+                    }
+
+                    Text {
+                        text: "×";
+                        color: close-touch.has-hover ? Palette.fg-primary : Palette.fg-muted;
+                        font-size: Metrics.font-size-lg;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: Metrics.border-width;
+                background: Palette.border;
+            }
+
+            VerticalLayout {
+                padding: Metrics.spacing-md;
+                spacing: Metrics.spacing-md;
+
+                VerticalLayout {
+                    spacing: Metrics.spacing-sm;
+
+                    SectionHeader {
+                        text: @tr("FILES");
+                    }
+
+                    SettingCheckRow {
+                        label: @tr("Only search images");
+                        description: @tr("Ignore videos and other non-image files");
+                        checked: root.only-images;
+                        toggled(c) => { root.only-images-toggled(c); }
+                    }
+
+                    SettingCheckRow {
+                        label: @tr("Load art program files");
+                        description: @tr("Also load files from programs like Krita and Clip Studio Paint");
+                        checked: root.load-art-files;
+                        toggled(c) => { root.load-art-files-toggled(c); }
+                    }
+
+                    SettingCheckRow {
+                        label: @tr("Find files recursively");
+                        description: @tr("Also search subdirs breadth-first");
+                        checked: root.find-recursive;
+                        toggled(c) => { root.find-recursive-toggled(c); }
+                    }
+                }
+
+                Rectangle {
+                    height: Metrics.border-width;
+                    background: Palette.border;
+                }
+
+                VerticalLayout {
+                    spacing: Metrics.spacing-sm;
+
+                    SectionHeader {
+                        text: @tr("UI");
+                    }
+
+                    SettingCheckRow {
+                        label: @tr("Reverse panorama pitch");
+                        description: @tr("Invert vertical pan behavior for panorama views (not globe)");
+                        checked: root.reverse-panorama-pitch;
+                        toggled(c) => { root.reverse-panorama-pitch-toggled(c); }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: Metrics.border-width;
+                background: Palette.border;
+            }
+
+            HorizontalLayout {
+                padding: Metrics.spacing-sm;
+                padding-right: Metrics.spacing-md;
+                alignment: end;
+
+                Rectangle {
+                    width: 76px;
+                    height: 26px;
+                    PanelActionButton {
+                        width: 100%;
+                        height: 100%;
+                        text: @tr("Close");
+                        clicked => { root.closed(); }
+                    }
+                }
+            }
+        }
+    }
+}

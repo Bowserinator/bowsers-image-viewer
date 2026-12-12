@@ -11,6 +11,8 @@ import {
     SidebarTab,
     SortOption,
     PanoramaMode,
+    EditTool,
+    EditColorSpace,
 } from "theme.slint";
 import { Palette as WidgetPalette } from "std-widgets.slint";
 import { Strings } from "strings.slint";
@@ -24,9 +26,12 @@ import { FolderRow } from "sidebar/pages/folder_page.slint";
 import { MetaItem, MetaSection } from "sidebar/pages/metadata_page.slint";
 import { ChannelMode } from "sidebar/pages/image_ops_page.slint";
 import { FilterPanel, FilterParams } from "widgets/filter_panel.slint";
+import { EditPanel, EditParams, CurvePointItem } from "widgets/edit_panel.slint";
 import { VideoControls } from "widgets/video_controls.slint";
 import { ToastHost, ToastEntry } from "widgets/toast.slint";
 import { TooltipLayer } from "widgets/tooltip_layer.slint";
+import { AdvancedSettingsModal } from "widgets/advanced_settings_modal.slint";
+import { ConfirmDiscardModal } from "widgets/confirm_modal.slint";
 
 export {
     ThumbEntry,
@@ -35,6 +40,8 @@ export {
     PaneState,
     ToastEntry,
     FilterParams,
+    EditParams,
+    CurvePointItem,
     MetaItem,
     MetaSection,
     WidgetPalette,
@@ -46,11 +53,14 @@ export {
     SidebarTab,
     SortOption,
     PanoramaMode,
+    EditTool,
+    EditColorSpace,
     ChannelMode,
 }
 
 export component AppWindow inherits Window {
-    title: root.current-filename == "" ? @tr("Bowser's Image Viewer") : @tr("{} — Bowser's Image Viewer", root.current-filename);
+    title: root.current-filename == "" ? @tr("Bowser's Image Viewer")
+        : @tr("{} — Bowser's Image Viewer", root.current-filename + (root.current-dirty ? "*" : ""));
     background: root.slideshow-active ? #000000 : Palette.bg-app;
     icon: @image-url("icon.png");
     default-font-family: "IBM Plex Sans";
@@ -67,6 +77,7 @@ export component AppWindow inherits Window {
     in property <[PaneState]> panes: [];
     in property <bool> can-split: true;
     in property <string> current-filename: "";
+    in property <bool> current-dirty: false;
     in property <int> image-width: 0;
     in property <int> image-height: 0;
     in property <string> current-file-size: "";
@@ -112,6 +123,8 @@ export component AppWindow inherits Window {
     in-out property <bool> load-art-files: true;
     in-out property <bool> show-tabs: true;
     in-out property <bool> sync-split-view: false;
+    in-out property <bool> reverse-panorama-pitch: true;
+    in-out property <bool> advanced-settings-open: false;
     in-out property <PanoramaMode> panorama-mode: PanoramaMode.disabled;
     in property <bool> panorama-enabled: false;
     in property <bool> is-fullscreen: false;
@@ -156,6 +169,46 @@ export component AppWindow inherits Window {
     };
     in-out property <float> filter-panel-fx: 0;
     in-out property <float> filter-panel-fy: 0;
+
+    // ---- Image editing state ----
+    in-out property <EditTool> active-edit-tool: EditTool.none;
+    in-out property <EditParams> edit-params: {
+        crop-x: 0,
+        crop-y: 0,
+        crop-w: 1,
+        crop-h: 1,
+        crop-px-w: 0,
+        crop-px-h: 0,
+        brightness: 0,
+        gamma: 1,
+        contrast: 0,
+        hsv-hue: 0,
+        hsv-saturation: 0,
+        hsv-value: 0,
+        curves-space: EditColorSpace.rgb,
+        curves-channel: 0,
+        levels-space: EditColorSpace.rgb,
+        levels-channel: 0,
+        levels-in-black: 0,
+        levels-gamma: 1,
+        levels-in-white: 1,
+        levels-out-black: 0,
+        levels-out-white: 1,
+        cb-red: 0,
+        cb-green: 0,
+        cb-blue: 0,
+        cb-preserve-luma: true,
+        vibrance: 0,
+        vibrance-saturation: 0,
+    };
+    in property <string> edit-curve-path: "";
+    in property <string> edit-hist-path: "";
+    in property <[CurvePointItem]> edit-curve-points: [];
+    in property <bool> edit-can-apply: false;
+    in-out property <float> edit-panel-fx: 1;
+    in-out property <float> edit-panel-fy: 0;
+    in-out property <bool> discard-confirm-open: false;
+    in-out property <bool> shift-held: false;
 
     // ---- Video playback state ----
     in property <bool> video-active: false;
@@ -207,6 +260,7 @@ export component AppWindow inherits Window {
     callback request-split-divider-moved(int /* left_pane_idx */, float /* delta_fraction */);
 
     callback request-open();
+    callback request-save-as();
     callback request-prev();
     callback request-next();
     callback request-first();
@@ -259,8 +313,27 @@ export component AppWindow inherits Window {
     callback request-dark-mode-changed(bool);
     callback request-filter-params-changed();
     callback request-filter-params-committed();
+    callback request-filter-params-reset();
+    callback request-edit-tool-selected(EditTool);
+    callback request-edit-params-changed();
+    callback request-edit-panel-committed();
+    callback request-edit-reset();
+    callback request-edit-apply();
+    callback request-edit-close();
+    callback request-crop-changed(float, float, float, float);
+    callback request-curves-space-changed(EditColorSpace);
+    callback request-curves-channel-changed(int);
+    callback request-curve-point-down(float, float);
+    callback request-curve-point-move(float, float);
+    callback request-curve-point-up();
+    callback request-curve-point-remove(float, float);
+    callback request-levels-space-changed(EditColorSpace);
+    callback request-levels-channel-changed(int);
+    callback request-discard-confirmed();
+    callback request-discard-cancelled();
     callback request-rate(int);
     callback request-undo();
+    callback request-redo();
     callback request-toast-action(int);
     callback request-toast-expired(int);
     callback request-remember-zoom-changed(bool);
@@ -270,6 +343,7 @@ export component AppWindow inherits Window {
     callback request-load-art-files-changed(bool);
     callback request-show-tabs-changed(bool);
     callback request-sync-split-view-changed(bool);
+    callback request-reverse-panorama-pitch-changed(bool);
     callback request-panorama-changed(PanoramaMode);
     callback request-metadata-link-clicked(string);
     callback request-open-map-attribution();
@@ -288,7 +362,15 @@ export component AppWindow inherits Window {
 
     key-scope := FocusScope {
         key-pressed(event) => {
+            if (event.text == Key.Shift || event.modifiers.shift) {
+                root.shift-held = true;
+            }
             if (event.text == Key.Escape) { root.request-escape(); return accept; }
+            if (root.discard-confirm-open || root.advanced-settings-open) { return accept; }
+            if (event.text == Key.Return && root.active-edit-tool == EditTool.crop && root.edit-can-apply) {
+                root.request-edit-apply();
+                return accept;
+            }
             if (event.text == Key.F11) { root.request-toggle-fullscreen(); return accept; }
             if (!event.modifiers.control && !event.modifiers.shift && event.text == "f") {
                 root.request-toggle-fullscreen();
@@ -315,6 +397,7 @@ export component AppWindow inherits Window {
             let tab-number = event.text.to-float();
             if (event.modifiers.control && !event.modifiers.shift && tab-number >= 1 && tab-number <= 9) { root.request-select-tab(tab-number); return accept; }
             if (event.modifiers.control && event.text == "o") { root.request-open(); return accept; }
+            if (event.modifiers.control && !event.modifiers.shift && (event.text == "s" || event.text == "S")) { root.request-save-as(); return accept; }
             if (event.modifiers.control && event.text == "c") { root.request-copy(); return accept; }
             if (event.modifiers.control && (event.text == "v" || event.text == "V")) { root.request-paste(); return accept; }
             if (!event.modifiers.control && (event.text == "d" || event.text == "D")) {
@@ -333,6 +416,8 @@ export component AppWindow inherits Window {
             if (root.video-active && event.text == " ") { root.request-video-toggle-pause(); return accept; }
             if (root.video-active && !event.modifiers.control && event.text == ",") { root.request-video-step(-1); return accept; }
             if (root.video-active && !event.modifiers.control && event.text == ".") { root.request-video-step(1); return accept; }
+            if (event.modifiers.control && event.modifiers.shift && (event.text == "z" || event.text == "Z")) { root.request-redo(); return accept; }
+            if (event.modifiers.control && !event.modifiers.shift && (event.text == "y" || event.text == "Y")) { root.request-redo(); return accept; }
             if (event.modifiers.control && !event.modifiers.shift && (event.text == "z" || event.text == "Z")) { root.request-undo(); return accept; }
             if (!event.modifiers.control && (event.text == "!" || (event.modifiers.shift && event.text == "1"))) { root.request-rate(1); return accept; }
             if (!event.modifiers.control && (event.text == "@" || (event.modifiers.shift && event.text == "2"))) { root.request-rate(2); return accept; }
@@ -347,6 +432,12 @@ export component AppWindow inherits Window {
             if (event.text == "h" || event.text == "H") {
                 root.select-heatmap(!root.heatmap-enabled);
                 return accept;
+            }
+            return reject;
+        }
+        key-released(event) => {
+            if (event.text == Key.Shift || !event.modifiers.shift) {
+                root.shift-held = false;
             }
             return reject;
         }
@@ -396,6 +487,9 @@ export component AppWindow inherits Window {
                 visible: !root.slideshow-active;
                 height: root.slideshow-active ? 0px : Metrics.toolbar-height;
                 current-filename: root.current-filename;
+                has-image: root.image-width > 0 && root.image-height > 0;
+                video-active: root.video-active;
+                active-edit-tool: root.active-edit-tool;
                 is-favorited: root.is-favorited;
                 filter-favorites: root.filter-favorites;
                 panorama-mode: root.panorama-mode;
@@ -404,14 +498,13 @@ export component AppWindow inherits Window {
                 bg-color-mode: root.bg-color-mode;
                 interpolation-mode: root.interpolation-mode;
                 show-hover-info: root.show-hover-info;
-                load-art-files: root.load-art-files;
                 remember-zoom: root.remember-zoom;
-                find-recursive: root.find-files-recursively;
-                only-images: root.only-images;
                 hot-reload: root.hot-reload;
                 show-tabs: root.show-tabs;
                 sync-split-view: root.sync-split-view;
                 open-clicked => { root.request-open(); }
+                save-as-clicked => { root.request-save-as(); }
+                edit-tool-selected(t) => { root.request-edit-tool-selected(t); }
                 panorama-selected(m) => { root.request-panorama-changed(m); }
                 filter-favorites-clicked => {
                     root.filter-favorites = !root.filter-favorites;
@@ -422,6 +515,7 @@ export component AppWindow inherits Window {
                 print-clicked => { root.request-print(); }
                 open-folder-clicked => { root.request-open-folder(); }
                 open-data-dir-clicked => { root.request-open-data-dir(); }
+                more-settings-clicked => { root.advanced-settings-open = true; }
                 dark-mode-toggled => {
                     root.dark-mode = !root.dark-mode;
                     root.request-dark-mode-changed(root.dark-mode);
@@ -434,14 +528,6 @@ export component AppWindow inherits Window {
                     root.remember-zoom = !root.remember-zoom;
                     root.request-remember-zoom-changed(root.remember-zoom);
                 }
-                find-recursive-toggled => {
-                    root.find-files-recursively = !root.find-files-recursively;
-                    root.request-find-files-recursively-changed(root.find-files-recursively);
-                }
-                only-images-toggled => {
-                    root.only-images = !root.only-images;
-                    root.request-only-images-changed(root.only-images);
-                }
                 hot-reload-toggled => {
                     root.hot-reload = !root.hot-reload;
                     root.request-hot-reload-changed(root.hot-reload);
@@ -451,10 +537,6 @@ export component AppWindow inherits Window {
                         : root.bg-color-mode == BgColorMode.white ? BgColorMode.checkerboard
                         : BgColorMode.black;
                     root.request-bg-color-changed(root.bg-color-mode);
-                }
-                load-art-files-toggled => {
-                    root.load-art-files = !root.load-art-files;
-                    root.request-load-art-files-changed(root.load-art-files);
                 }
                 show-hover-info-toggled => {
                     root.show-hover-info = !root.show-hover-info;
@@ -487,6 +569,12 @@ export component AppWindow inherits Window {
                     tile-image: root.tile-image;
                     show-hover-info: root.show-hover-info;
                     mark-current-color <=> root.mark-current-color;
+                    crop-active: root.active-edit-tool == EditTool.crop;
+                    shift-held: root.shift-held;
+                    crop-x <=> root.edit-params.crop-x;
+                    crop-y <=> root.edit-params.crop-y;
+                    crop-w <=> root.edit-params.crop-w;
+                    crop-h <=> root.edit-params.crop-h;
                     make-tab-drag-data(pid, tid) => { root.make-tab-drag-data(pid, tid) }
                     can-drop-tab(d) => { root.can-drop-tab(d) }
                     can-drop-viewport(d) => { root.can-drop-viewport(d) }
@@ -505,6 +593,7 @@ export component AppWindow inherits Window {
                     hover-info-changed(pid, inside, x, y) => { root.request-pane-hover-info(pid, inside, x, y); }
                     status-cursor-changed(pid, inside, x, y) => { root.request-pane-status-cursor(pid, inside, x, y); }
                     mark-current-color-changed(c) => { root.request-mark-current-color-changed(c); }
+                    crop-changed(cx, cy, cw, ch) => { root.request-crop-changed(cx, cy, cw, ch); }
                 }
 
                 // Draggable split dividers between adjacent panes.
@@ -563,6 +652,33 @@ export component AppWindow inherits Window {
                     pos-fy <=> root.filter-panel-fy;
                     params-changed => { root.request-filter-params-changed(); }
                     committed => { root.request-filter-params-committed(); }
+                    reset-clicked => { root.request-filter-params-reset(); }
+                }
+
+                if !root.slideshow-active && root.active-edit-tool != EditTool.none: EditPanel {
+                    width: parent.width;
+                    height: parent.height;
+                    tool: root.active-edit-tool;
+                    params <=> root.edit-params;
+                    curve-path: root.edit-curve-path;
+                    hist-path: root.edit-hist-path;
+                    curve-points: root.edit-curve-points;
+                    can-apply: root.edit-can-apply;
+                    pos-fx <=> root.edit-panel-fx;
+                    pos-fy <=> root.edit-panel-fy;
+                    params-changed => { root.request-edit-params-changed(); }
+                    position-committed => { root.request-edit-panel-committed(); }
+                    reset-clicked => { root.request-edit-reset(); }
+                    apply-clicked => { root.request-edit-apply(); }
+                    close-clicked => { root.request-edit-close(); }
+                    curves-space-changed(s) => { root.request-curves-space-changed(s); }
+                    curves-channel-changed(c) => { root.request-curves-channel-changed(c); }
+                    curve-point-down(x, y) => { root.request-curve-point-down(x, y); }
+                    curve-point-move(x, y) => { root.request-curve-point-move(x, y); }
+                    curve-point-up => { root.request-curve-point-up(); }
+                    curve-point-remove(x, y) => { root.request-curve-point-remove(x, y); }
+                    levels-space-changed(s) => { root.request-levels-space-changed(s); }
+                    levels-channel-changed(c) => { root.request-levels-channel-changed(c); }
                 }
             }
 
@@ -704,6 +820,43 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    if root.advanced-settings-open: AdvancedSettingsModal {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        only-images: root.only-images;
+        load-art-files: root.load-art-files;
+        find-recursive: root.find-files-recursively;
+        reverse-panorama-pitch: root.reverse-panorama-pitch;
+        only-images-toggled(c) => {
+            root.only-images = c;
+            root.request-only-images-changed(c);
+        }
+        load-art-files-toggled(c) => {
+            root.load-art-files = c;
+            root.request-load-art-files-changed(c);
+        }
+        find-recursive-toggled(c) => {
+            root.find-files-recursively = c;
+            root.request-find-files-recursively-changed(c);
+        }
+        reverse-panorama-pitch-toggled(c) => {
+            root.reverse-panorama-pitch = c;
+            root.request-reverse-panorama-pitch-changed(c);
+        }
+        closed => { root.advanced-settings-open = false; }
+    }
+
+    if root.discard-confirm-open: ConfirmDiscardModal {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        confirmed => { root.request-discard-confirmed(); }
+        cancelled => { root.request-discard-cancelled(); }
     }
 
     ToastHost {

@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <list>
 #include <memory>
 #include <optional>
@@ -19,12 +20,14 @@
 #include "app.h"
 #include "filesystem/directory_model.hpp"
 #include "filesystem/recursive_scanner.hpp"
+#include "image/encode.hpp"
 #include "image/image_document.hpp"
 #include "image/preload_cache.hpp"
 #include "image/rating.hpp"
 #include "image/view_transform.hpp"
 #include "net/tile_cache.hpp"
 #include "processing/channel_mode.hpp"
+#include "processing/edit_stack.hpp"
 #include "processing/histogram.hpp"
 #include "ui/clipboard_copy.hpp"
 #include "ui/folder_model.hpp"
@@ -62,6 +65,7 @@ private:
         std::shared_ptr<const colors::RgbaBuffer> pixels;
         std::string name;
         FilterState filter;
+        edit::EditHistory edits;
     };
 
     struct RatingChange {
@@ -77,7 +81,9 @@ private:
         float viewport_h                        = 600.0f;
         std::vector<TabInfo> tabs;
         int active_tab                          = -1;
-        FilterState filter;  // Used while the pane has no tabs.
+        FilterState filter;        // Used while the pane has no tabs.
+        edit::EditHistory edits;   // Used while the pane has no tabs.
+        std::shared_ptr<const colors::RgbaBuffer> edited_pixels;
         std::optional<DirectoryModel> dir;
         std::vector<std::size_t> visible;
         std::uint64_t folder_gen                = 0;
@@ -105,7 +111,11 @@ private:
         int last_checker_w                      = 0;
         int last_checker_h                      = 0;
         bool scopes_on_cpu                      = false;
+        bool edits_on_cpu                       = false;
         std::shared_ptr<const colors::RgbaBuffer> shown_pixels;
+        std::shared_ptr<const colors::RgbaBuffer> gpu_hover_pixels;
+        std::uint64_t gpu_hover_gen             = 0;
+        bool gpu_hover_pending                  = false;
         std::optional<channel::HistogramCounts> histogram_counts;
         std::uint64_t histogram_max_count       = 0;
         bool hover_inside                       = false;
@@ -139,7 +149,7 @@ private:
     void sync_active_tab(SplitPane& pane);
 
     // ---- Opening, navigation, tabs, drag-and-drop ----
-    void open_path_in_pane(SplitPane& pane, const std::filesystem::path& path);
+    void open_path_in_pane(SplitPane& pane, const std::filesystem::path& path, bool preserve_edits = false);
     void open_files_in_pane(SplitPane& pane, const std::vector<std::filesystem::path>& paths);
     void adopt_directory(
         SplitPane& pane, std::optional<DirectoryModel> dir, std::string_view error = {}, std::uint64_t early_seq = 0);
@@ -151,7 +161,7 @@ private:
     void show_tab(SplitPane& pane, int index);
     void show_memory_image(SplitPane& pane, std::string name, std::shared_ptr<const colors::RgbaBuffer> pixels);
     void switch_tab(SplitPane& pane, int index);
-    void close_tab(SplitPane& pane, int index);
+    void close_tab(SplitPane& pane, int index, bool confirmed = false);
     void restore_closed_tab();
     void cycle_tab(int direction);
     void select_tab_number(int number);
@@ -179,6 +189,7 @@ private:
     void set_channel_mode(ChannelMode mode);
     void set_heatmap(bool enabled);
     void apply_effect();
+    void reset_active_filter_params();
     [[nodiscard]] FilterState& filter_state(SplitPane& pane);
     [[nodiscard]] const FilterState& filter_state(const SplitPane& pane) const;
     [[nodiscard]] FilterState new_tab_filter() const;
@@ -187,6 +198,47 @@ private:
     [[nodiscard]] bool histogram_enabled(const SplitPane& pane) const;
     [[nodiscard]] bool vectorscope_enabled(const SplitPane& pane) const;
     void request_copy_current();
+    void request_save_as();
+
+    // ---- Non-destructive image editing ----
+    [[nodiscard]] edit::EditHistory& edit_history(SplitPane& pane);
+    [[nodiscard]] const edit::EditHistory& edit_history(const SplitPane& pane) const;
+    [[nodiscard]] bool gpu_edits_enabled(const SplitPane& pane) const noexcept;
+    [[nodiscard]] std::optional<edit::EditAction> active_edit_preview(const SplitPane& pane) const;
+    [[nodiscard]] bool has_gpu_edits(const SplitPane& pane) const;
+    [[nodiscard]] std::pair<int, int> active_dimensions(const SplitPane& pane) const;
+    [[nodiscard]] std::pair<int, int> edit_base_dimensions(const SplitPane& pane) const;
+    [[nodiscard]] std::shared_ptr<const colors::RgbaBuffer> cpu_edited_pixels(const SplitPane& pane) const;
+    [[nodiscard]] std::shared_ptr<const colors::RgbaBuffer> active_pixels(const SplitPane& pane) const;
+    [[nodiscard]] bool has_active_edit_preview(const SplitPane& pane) const;
+    [[nodiscard]] bool has_unsaved_edits(const SplitPane& pane) const;
+    void update_dirty_indicators(SplitPane& pane);
+    void clear_pane_edits(SplitPane& pane);
+    void refresh_edited_pixels(SplitPane& pane, bool use_base_cache = false);
+    void rebuild_edit_base_cache(const SplitPane& pane);
+    void select_edit_tool(EditTool tool);
+    void close_edit_tool(bool restore_pixels = true);
+    void reset_active_edit();
+    void apply_active_edit();
+    void on_edit_params_changed();
+    void on_crop_changed(float x, float y, float w, float h);
+    void on_curves_space_changed(EditColorSpace space);
+    void on_curves_channel_changed(int channel);
+    void on_curve_point_down(float x, float y);
+    void on_curve_point_move(float x, float y);
+    void on_curve_point_up();
+    void on_curve_point_remove(float x, float y);
+    void on_levels_space_changed(EditColorSpace space);
+    void on_levels_channel_changed(int channel);
+    void sync_edit_curves_ui();
+    void sync_edit_levels_ui();
+    void sync_edit_can_apply();
+    [[nodiscard]] std::optional<edit::EditAction> current_edit_action(bool include_crop = false) const;
+    void handle_undo();
+    void handle_redo();
+    void confirm_discard_edits(SplitPane& pane, std::function<void()> action);
+    void on_discard_confirmed();
+    void on_discard_cancelled();
 
     void update_hover_info(SplitPane& pane, bool inside, int x, int y);
     void update_scope_hover_marker(SplitPane& pane);
@@ -199,6 +251,7 @@ private:
     void note_shown_pixels(SplitPane& pane, std::shared_ptr<const colors::RgbaBuffer> pixels);
     [[nodiscard]] bool scopes_on_cpu(const SplitPane& pane) const;
     [[nodiscard]] const colors::RgbaBuffer* scope_pixels(const SplitPane& pane) const;
+    void request_gpu_edited_pixels(SplitPane& pane);
     void drop_display_pixels(SplitPane& pane);
     [[nodiscard]] view::ViewInputs view_inputs_for(const SplitPane& pane) const;
     [[nodiscard]] std::optional<std::pair<int, int>> checker_area(const SplitPane& pane) const;
@@ -239,6 +292,7 @@ private:
     void set_load_art_files(bool enabled);
     void set_show_tabs(bool enabled);
     void set_sync_split_view(bool enabled);
+    void set_reverse_panorama_pitch(bool enabled);
 
     void set_metadata_rows(const std::vector<sidebar::MetadataRow>& rows);
     void refresh_metadata();
@@ -341,7 +395,19 @@ private:
     bool m_load_art_files         = true;
     bool m_show_tabs              = true;
     bool m_sync_split_view        = false;
+    bool m_reverse_panorama_pitch = true;
     bool m_filter_favorites       = false;
+
+    bool m_edits_on_cpu = false;
+
+    // Active edit tool draft state.
+    EditTool m_active_edit_tool = EditTool::None;
+    int m_edit_pane_id          = 0;
+    edit::CurvesEdit m_draft_curves;
+    edit::LevelsEdit m_draft_levels;
+    int m_active_curve_pt = -1;
+    std::shared_ptr<const colors::RgbaBuffer> m_edit_base_pixels;
+    std::function<void()> m_pending_discard_action;
 
     // Slideshow animation state.
     bool m_slideshow_active           = false;

@@ -30,6 +30,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
+#if !defined(_WIN32)
 // Listable media file (image, or video when the build has video support).
 // The extension fits std::string's small-buffer, so butil::lower doesn't allocate.
 bool is_image_name(std::string_view name, bool include_art) {
@@ -47,6 +48,7 @@ bool is_video_name(std::string_view name) {
     return dot != std::string_view::npos && dot != 0 &&
            butil::contains(kVIDEO_EXTENSIONS, butil::lower(name.substr(dot)));
 }
+#endif
 
 #if defined(_WIN32)
 bool has_ext_w(std::wstring_view name, auto&& list) {

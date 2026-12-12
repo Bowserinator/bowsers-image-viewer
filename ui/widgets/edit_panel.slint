@@ -1,0 +1,654 @@
+// Floating parameter panel for all non-destructive image editing tools.
+
+import { Palette, Metrics, EditTool, EditColorSpace } from "../theme.slint";
+import { SquareCheck } from "square_check.slint";
+import { FloatingPanel, SliderRow, SegmentButton, Fmt } from "floating_panel.slint";
+
+export struct CurvePointItem {
+    x: float,
+    y: float,
+}
+
+export struct EditParams {
+    crop-x: float,
+    crop-y: float,
+    crop-w: float,
+    crop-h: float,
+    crop-px-w: int,
+    crop-px-h: int,
+    brightness: float,
+    gamma: float,
+    contrast: float,
+    hsv-hue: float,
+    hsv-saturation: float,
+    hsv-value: float,
+    curves-space: EditColorSpace,
+    curves-channel: int,
+    levels-space: EditColorSpace,
+    levels-channel: int,
+    levels-in-black: float,
+    levels-gamma: float,
+    levels-in-white: float,
+    levels-out-black: float,
+    levels-out-white: float,
+    cb-red: float,
+    cb-green: float,
+    cb-blue: float,
+    cb-preserve-luma: bool,
+    vibrance: float,
+    vibrance-saturation: float,
+}
+
+component ColorSpaceTabs inherits HorizontalLayout {
+    in property <EditColorSpace> space;
+    callback selected(EditColorSpace);
+
+    height: 24px;
+    spacing: -1px;
+
+    SegmentButton {
+        text: @tr("RGB");
+        active: root.space == EditColorSpace.rgb;
+        clicked => { root.selected(EditColorSpace.rgb); }
+    }
+    SegmentButton {
+        text: @tr("CSL");
+        active: root.space == EditColorSpace.hcl;
+        clicked => { root.selected(EditColorSpace.hcl); }
+    }
+    SegmentButton {
+        text: @tr("HSV");
+        active: root.space == EditColorSpace.hsv;
+        clicked => { root.selected(EditColorSpace.hsv); }
+    }
+}
+
+component ChannelTabs inherits HorizontalLayout {
+    in property <EditColorSpace> space;
+    in property <int> channel;
+    callback selected(int);
+
+    height: 24px;
+    spacing: -1px;
+
+    SegmentButton {
+        text: @tr("All");
+        active: root.channel == 0;
+        clicked => { root.selected(0); }
+    }
+    SegmentButton {
+        text: root.space == EditColorSpace.rgb ? @tr("R")
+            : root.space == EditColorSpace.hcl ? @tr("C")
+            : @tr("H");
+        active: root.channel == 1;
+        clicked => { root.selected(1); }
+    }
+    SegmentButton {
+        text: root.space == EditColorSpace.rgb ? @tr("G")
+            : root.space == EditColorSpace.hcl ? @tr("S")
+            : @tr("S");
+        active: root.channel == 2;
+        clicked => { root.selected(2); }
+    }
+    SegmentButton {
+        text: root.space == EditColorSpace.rgb ? @tr("B")
+            : root.space == EditColorSpace.hcl ? @tr("L")
+            : @tr("V");
+        active: root.channel == 3;
+        clicked => { root.selected(3); }
+    }
+}
+
+component LevelsTriangle inherits Path {
+    in property <color> fill-color;
+    in property <color> stroke-color;
+
+    width: 10px;
+    height: 9px;
+    viewbox-width: 10;
+    viewbox-height: 9;
+    commands: "M5 0 L10 9 L0 9 Z";
+    fill: root.fill-color;
+    stroke: root.stroke-color;
+    stroke-width: 1px;
+}
+
+export component EditPanel inherits Rectangle {
+    in property <EditTool> tool: EditTool.none;
+    in-out property <EditParams> params;
+    in property <string> curve-path: "";
+    in property <string> hist-path: "";
+    in property <[CurvePointItem]> curve-points: [];
+    in property <bool> can-apply: false;
+    in-out property <float> pos-fx: 1.0;
+    in-out property <float> pos-fy: 0.0;
+
+    callback params-changed();
+    callback position-committed();
+    callback reset-clicked();
+    callback apply-clicked();
+    callback close-clicked();
+    callback curves-space-changed(EditColorSpace);
+    callback curves-channel-changed(int);
+    callback curve-point-down(float, float);
+    callback curve-point-move(float, float);
+    callback curve-point-up();
+    callback curve-point-remove(float, float);
+    callback levels-space-changed(EditColorSpace);
+    callback levels-channel-changed(int);
+
+    property <bool> is-wide: root.tool == EditTool.curves || root.tool == EditTool.levels;
+    property <float> graph-w: 210;
+    property <float> curve-h: 164;
+    property <float> levels-h: 76;
+    property <float> levels-mid-x: root.params.levels-in-black
+        + (root.params.levels-in-white - root.params.levels-in-black)
+        * pow(0.5, max(0.1, min(10.0, root.params.levels-gamma)));
+    property <color> channel-stroke: root.params.curves-space == EditColorSpace.rgb
+        ? (root.params.curves-channel == 1 ? Palette.chan-r
+            : root.params.curves-channel == 2 ? Palette.chan-g
+            : root.params.curves-channel == 3 ? Palette.chan-b
+            : Palette.fg-primary)
+        : Palette.accent;
+
+    property <string> panel-title: root.tool == EditTool.crop ? @tr("Crop")
+        : root.tool == EditTool.brightness-contrast ? @tr("Brightness / Contrast")
+        : root.tool == EditTool.hsv ? @tr("Hue / Saturation / Value")
+        : root.tool == EditTool.curves ? @tr("Curves")
+        : root.tool == EditTool.levels ? @tr("Levels")
+        : root.tool == EditTool.color-balance ? @tr("Color Balance")
+        : root.tool == EditTool.vibrance ? @tr("Vibrance / Saturation")
+        : "";
+
+    FloatingPanel {
+        width: parent.width;
+        height: parent.height;
+        title: root.panel-title;
+        panel-width: root.is-wide ? 236px : 196px;
+        closable: true;
+        show-apply: true;
+        apply-enabled: root.can-apply;
+        pos-fx <=> root.pos-fx;
+        pos-fy <=> root.pos-fy;
+        position-committed => { root.position-committed(); }
+        reset-clicked => { root.reset-clicked(); }
+        apply-clicked => { root.apply-clicked(); }
+        close-clicked => { root.close-clicked(); }
+
+        if root.tool == EditTool.crop: VerticalLayout {
+            spacing: Metrics.spacing-xs;
+
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: @tr("Selection");
+                    color: Palette.fg-muted;
+                    font-size: Metrics.font-size-sm;
+                }
+                Text {
+                    text: root.params.crop-px-w + " × " + root.params.crop-px-h + " px";
+                    color: Palette.fg-primary;
+                    font-family: "IBM Plex Mono";
+                    font-size: Metrics.font-size-sm;
+                }
+            }
+        }
+
+        if root.tool == EditTool.brightness-contrast: VerticalLayout {
+            spacing: Metrics.spacing-sm;
+
+            SliderRow {
+                label: @tr("Brightness");
+                value-text: Fmt.fmt-signed(root.params.brightness);
+                minimum: -100;
+                maximum: 100;
+                step: 1;
+                value: root.params.brightness;
+                changed(v) => { root.params.brightness = v; root.params-changed(); }
+            }
+            SliderRow {
+                label: @tr("Gamma");
+                value-text: Fmt.fmt2(root.params.gamma);
+                minimum: 0.1;
+                maximum: 5.0;
+                step: 0.05;
+                value: root.params.gamma;
+                changed(v) => { root.params.gamma = v; root.params-changed(); }
+            }
+            SliderRow {
+                label: @tr("Contrast");
+                value-text: Fmt.fmt-signed(root.params.contrast);
+                minimum: -100;
+                maximum: 100;
+                step: 1;
+                value: root.params.contrast;
+                changed(v) => { root.params.contrast = v; root.params-changed(); }
+            }
+        }
+
+        if root.tool == EditTool.hsv: VerticalLayout {
+            spacing: Metrics.spacing-sm;
+
+            SliderRow {
+                label: @tr("Hue");
+                value-text: Fmt.fmt-signed(root.params.hsv-hue) + "°";
+                minimum: -180;
+                maximum: 180;
+                step: 1;
+                value: root.params.hsv-hue;
+                changed(v) => { root.params.hsv-hue = v; root.params-changed(); }
+            }
+            SliderRow {
+                label: @tr("Saturation");
+                value-text: Fmt.fmt-signed(root.params.hsv-saturation);
+                minimum: -100;
+                maximum: 100;
+                step: 1;
+                value: root.params.hsv-saturation;
+                changed(v) => { root.params.hsv-saturation = v; root.params-changed(); }
+            }
+            SliderRow {
+                label: @tr("Value");
+                value-text: Fmt.fmt-signed(root.params.hsv-value);
+                minimum: -100;
+                maximum: 100;
+                step: 1;
+                value: root.params.hsv-value;
+                changed(v) => { root.params.hsv-value = v; root.params-changed(); }
+            }
+        }
+
+        if root.tool == EditTool.curves: VerticalLayout {
+            spacing: Metrics.spacing-sm;
+
+            ColorSpaceTabs {
+                space: root.params.curves-space;
+                selected(s) => { root.curves-space-changed(s); }
+            }
+
+            ChannelTabs {
+                space: root.params.curves-space;
+                channel: root.params.curves-channel;
+                selected(c) => { root.curves-channel-changed(c); }
+            }
+
+            curve-box := Rectangle {
+                height: 164px;
+                background: Palette.bg-viewport;
+                border-width: Metrics.border-width;
+                border-color: Palette.border-strong;
+                clip: true;
+
+                for i in 3: Rectangle {
+                    x: (i + 1) * parent.width / 4;
+                    y: 0px;
+                    width: 1px;
+                    height: parent.height;
+                    background: Palette.border.with-alpha(0.5);
+                }
+                for j in 3: Rectangle {
+                    x: 0px;
+                    y: (j + 1) * parent.height / 4;
+                    width: parent.width;
+                    height: 1px;
+                    background: Palette.border.with-alpha(0.5);
+                }
+
+                Path {
+                    viewbox-width: root.graph-w;
+                    viewbox-height: root.curve-h;
+                    commands: "M0 164 L210 0";
+                    stroke: Palette.fg-disabled.with-alpha(0.6);
+                    stroke-width: 1px;
+                }
+
+                if root.hist-path != "": Path {
+                    viewbox-width: root.graph-w;
+                    viewbox-height: root.curve-h;
+                    commands: root.hist-path;
+                    fill: Palette.fg-muted.with-alpha(0.22);
+                }
+
+                if root.curve-path != "": Path {
+                    viewbox-width: root.graph-w;
+                    viewbox-height: root.curve-h;
+                    commands: root.curve-path;
+                    stroke: root.channel-stroke;
+                    stroke-width: 1.8px;
+                }
+
+                for pt in root.curve-points: Rectangle {
+                    x: pt.x * parent.width - 4px;
+                    y: (1.0 - pt.y) * parent.height - 4px;
+                    width: 8px;
+                    height: 8px;
+                    background: Palette.bg-panel;
+                    border-width: 1.5px;
+                    border-color: root.channel-stroke;
+                }
+
+                curve-touch := TouchArea {
+                    mouse-cursor: crosshair;
+                    property <bool> dragging: false;
+
+                    pointer-event(e) => {
+                        let nx = max(0.0, min(1.0, self.mouse-x / max(1px, self.width)));
+                        let ny = max(0.0, min(1.0, 1.0 - self.mouse-y / max(1px, self.height)));
+                        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                            root.curve-point-remove(nx, ny);
+                        } else if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                            self.dragging = true;
+                            root.curve-point-down(nx, ny);
+                        } else if (e.kind == PointerEventKind.move && self.dragging) {
+                            root.curve-point-move(nx, ny);
+                        } else if ((e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) && self.dragging) {
+                            self.dragging = false;
+                            root.curve-point-up();
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: @tr("Click to add/drag · Right-click to remove");
+                color: Palette.fg-muted;
+                font-size: Metrics.font-size-xs;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.tool == EditTool.levels: VerticalLayout {
+            spacing: Metrics.spacing-sm;
+
+            ColorSpaceTabs {
+                space: root.params.levels-space;
+                selected(s) => { root.levels-space-changed(s); }
+            }
+
+            ChannelTabs {
+                space: root.params.levels-space;
+                channel: root.params.levels-channel;
+                selected(c) => { root.levels-channel-changed(c); }
+            }
+
+            VerticalLayout {
+                spacing: 2px;
+
+                Rectangle {
+                    height: 76px;
+                    background: Palette.bg-viewport;
+                    border-width: Metrics.border-width;
+                    border-color: Palette.border-strong;
+                    clip: true;
+
+                    if root.hist-path != "": Path {
+                        viewbox-width: root.graph-w;
+                        viewbox-height: root.levels-h;
+                        commands: root.hist-path;
+                        fill: Palette.fg-muted.with-alpha(0.45);
+                    }
+
+                    Rectangle {
+                        x: root.params.levels-in-black * parent.width;
+                        y: 0px;
+                        width: 1px;
+                        height: parent.height;
+                        background: Palette.fg-muted.with-alpha(0.6);
+                    }
+                    Rectangle {
+                        x: root.levels-mid-x * parent.width;
+                        y: 0px;
+                        width: 1px;
+                        height: parent.height;
+                        background: Palette.fg-muted.with-alpha(0.35);
+                    }
+                    Rectangle {
+                        x: root.params.levels-in-white * parent.width - 1px;
+                        y: 0px;
+                        width: 1px;
+                        height: parent.height;
+                        background: #ffffff.with-alpha(0.6);
+                    }
+                }
+
+                in-track := Rectangle {
+                    height: 11px;
+
+                    LevelsTriangle {
+                        x: root.params.levels-in-black * parent.width - 5px;
+                        y: 0px;
+                        fill-color: #141414;
+                        stroke-color: in-touch.active-handle == 0 ? Palette.accent : (Palette.dark-mode ? #c0c0c0 : #333333);
+                    }
+                    LevelsTriangle {
+                        x: root.params.levels-in-white * parent.width - 5px;
+                        y: 0px;
+                        fill-color: #ffffff;
+                        stroke-color: in-touch.active-handle == 2 ? Palette.accent : (Palette.dark-mode ? #555555 : #444444);
+                    }
+                    LevelsTriangle {
+                        x: root.levels-mid-x * parent.width - 5px;
+                        y: 0px;
+                        fill-color: #808080;
+                        stroke-color: in-touch.active-handle == 1 ? Palette.accent : (Palette.dark-mode ? #d0d0d0 : #404040);
+                    }
+
+                    in-touch := TouchArea {
+                        x: -6px;
+                        y: -2px;
+                        width: parent.width + 12px;
+                        height: parent.height + 6px;
+                        mouse-cursor: MouseCursor.ew-resize;
+                        property <int> active-handle: -1;
+                        property <float> grab-offset: 0.0;
+
+                        pointer-event(e) => {
+                            let nx = max(0.0, min(1.0, (self.mouse-x - 6px) / max(1px, in-track.width)));
+                            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                                let bx = root.params.levels-in-black;
+                                let mx = root.levels-mid-x;
+                                let wx = root.params.levels-in-white;
+                                let db = abs(nx - bx);
+                                let dm = abs(nx - mx);
+                                let dw = abs(nx - wx);
+                                if (db <= dm && db <= dw) {
+                                    self.active-handle = 0;
+                                    self.grab-offset = db < 0.035 ? (nx - bx) : 0.0;
+                                } else if (dw <= dm && dw <= db) {
+                                    self.active-handle = 2;
+                                    self.grab-offset = dw < 0.035 ? (nx - wx) : 0.0;
+                                } else {
+                                    self.active-handle = 1;
+                                    self.grab-offset = dm < 0.035 ? (nx - mx) : 0.0;
+                                }
+                            } else if (e.kind == PointerEventKind.move && self.active-handle >= 0) {
+                                let tx = max(0.0, min(1.0, nx - self.grab-offset));
+                                if (self.active-handle == 0) {
+                                    root.params.levels-in-black = max(0.0, min(root.params.levels-in-white - 0.02, tx));
+                                } else if (self.active-handle == 2) {
+                                    root.params.levels-in-white = min(1.0, max(root.params.levels-in-black + 0.02, tx));
+                                } else {
+                                    let span = max(0.02, root.params.levels-in-white - root.params.levels-in-black);
+                                    let rel = max(0.001, min(0.99, (tx - root.params.levels-in-black) / span));
+                                    root.params.levels-gamma = max(0.1, min(9.99, ln(rel) / ln(0.5)));
+                                }
+                                root.params-changed();
+                            } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                                self.active-handle = -1;
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: round(root.params.levels-in-black * 255);
+                        color: Palette.fg-muted;
+                        font-family: "IBM Plex Mono";
+                        font-size: Metrics.font-size-xs;
+                    }
+                    Text {
+                        text: Fmt.fmt2(root.params.levels-gamma);
+                        color: Palette.fg-muted;
+                        font-family: "IBM Plex Mono";
+                        font-size: Metrics.font-size-xs;
+                    }
+                    Text {
+                        text: round(root.params.levels-in-white * 255);
+                        color: Palette.fg-muted;
+                        font-family: "IBM Plex Mono";
+                        font-size: Metrics.font-size-xs;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 2px;
+
+                Text {
+                    text: @tr("Output");
+                    color: Palette.fg-muted;
+                    font-size: Metrics.font-size-xs;
+                }
+
+                Rectangle {
+                    height: 12px;
+                    background: @linear-gradient(90deg, #000000 0%, #ffffff 100%);
+                    border-width: Metrics.border-width;
+                    border-color: Palette.border-strong;
+                }
+
+                out-track := Rectangle {
+                    height: 11px;
+
+                    LevelsTriangle {
+                        x: root.params.levels-out-black * parent.width - 5px;
+                        y: 0px;
+                        fill-color: #141414;
+                        stroke-color: out-touch.active-handle == 0 ? Palette.accent : (Palette.dark-mode ? #c0c0c0 : #333333);
+                    }
+                    LevelsTriangle {
+                        x: root.params.levels-out-white * parent.width - 5px;
+                        y: 0px;
+                        fill-color: #ffffff;
+                        stroke-color: out-touch.active-handle == 1 ? Palette.accent : (Palette.dark-mode ? #555555 : #444444);
+                    }
+
+                    out-touch := TouchArea {
+                        x: -6px;
+                        y: -2px;
+                        width: parent.width + 12px;
+                        height: parent.height + 6px;
+                        mouse-cursor: MouseCursor.ew-resize;
+                        property <int> active-handle: -1;
+                        property <float> grab-offset: 0.0;
+
+                        pointer-event(e) => {
+                            let nx = max(0.0, min(1.0, (self.mouse-x - 6px) / max(1px, out-track.width)));
+                            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                                let ob = root.params.levels-out-black;
+                                let ow = root.params.levels-out-white;
+                                let db = abs(nx - ob);
+                                let dw = abs(nx - ow);
+                                if (db <= dw) {
+                                    self.active-handle = 0;
+                                    self.grab-offset = db < 0.035 ? (nx - ob) : 0.0;
+                                } else {
+                                    self.active-handle = 1;
+                                    self.grab-offset = dw < 0.035 ? (nx - ow) : 0.0;
+                                }
+                            } else if (e.kind == PointerEventKind.move && self.active-handle >= 0) {
+                                let tx = max(0.0, min(1.0, nx - self.grab-offset));
+                                if (self.active-handle == 0) {
+                                    root.params.levels-out-black = tx;
+                                } else {
+                                    root.params.levels-out-white = tx;
+                                }
+                                root.params-changed();
+                            } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                                self.active-handle = -1;
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: round(root.params.levels-out-black * 255);
+                        color: Palette.fg-muted;
+                        font-family: "IBM Plex Mono";
+                        font-size: Metrics.font-size-xs;
+                    }
+                    Text {
+                        text: round(root.params.levels-out-white * 255);
+                        color: Palette.fg-muted;
+                        font-family: "IBM Plex Mono";
+                        font-size: Metrics.font-size-xs;
+                    }
+                }
+            }
+        }
+
+        if root.tool == EditTool.color-balance: VerticalLayout {
+            spacing: Metrics.spacing-sm;
+
+            SliderRow {
+                label: @tr("Cyan / Red");
+                value-text: Fmt.fmt-signed(root.params.cb-red);
+                minimum: -100;
+                maximum: 100;
+                step: 1;
+                value: root.params.cb-red;
+                changed(v) => { root.params.cb-red = v; root.params-changed(); }
+            }
+            SliderRow {
+                label: @tr("Magenta / Green");
+                value-text: Fmt.fmt-signed(root.params.cb-green);
+                minimum: -100;
+                maximum: 100;
+                step: 1;
+                value: root.params.cb-green;
+                changed(v) => { root.params.cb-green = v; root.params-changed(); }
+            }
+            SliderRow {
+                label: @tr("Yellow / Blue");
+                value-text: Fmt.fmt-signed(root.params.cb-blue);
+                minimum: -100;
+                maximum: 100;
+                step: 1;
+                value: root.params.cb-blue;
+                changed(v) => { root.params.cb-blue = v; root.params-changed(); }
+            }
+            SquareCheck {
+                text: @tr("Preserve luminosity");
+                checked: root.params.cb-preserve-luma;
+                toggled(c) => { root.params.cb-preserve-luma = c; root.params-changed(); }
+            }
+        }
+
+        if root.tool == EditTool.vibrance: VerticalLayout {
+            spacing: Metrics.spacing-sm;
+
+            SliderRow {
+                label: @tr("Vibrance");
+                value-text: Fmt.fmt-signed(root.params.vibrance);
+                minimum: -100;
+                maximum: 100;
+                step: 1;
+                value: root.params.vibrance;
+                changed(v) => { root.params.vibrance = v; root.params-changed(); }
+            }
+            SliderRow {
+                label: @tr("Saturation");
+                value-text: Fmt.fmt-signed(root.params.vibrance-saturation);
+                minimum: -100;
+                maximum: 100;
+                step: 1;
+                value: root.params.vibrance-saturation;
+                changed(v) => { root.params.vibrance-saturation = v; root.params-changed(); }
+            }
+        }
+    }
+}

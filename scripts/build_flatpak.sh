@@ -12,6 +12,10 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+version_file="$root/VERSION"
+[[ -f "$version_file" ]] || { echo "error: missing version file '$version_file'" >&2; exit 1; }
+version="$(tr -d '[:space:]' < "$version_file")"
+[[ -n "$version" ]] || { echo "error: empty version in '$version_file'" >&2; exit 1; }
 app_id="io.github.Bowserinator.BowsersImageViewer"
 manifest="$root/packaging/flatpak/$app_id.yml"
 work_dir="${WORK_DIR:-$root/build-flatpak}"
@@ -49,12 +53,13 @@ flatpak-builder \
 exports="$work_dir/build/export/share"
 if [[ ! -f "$exports/icons/hicolor/512x512/apps/$app_id.png" ]] ||
     [[ ! -f "$exports/metainfo/$app_id.metainfo.xml" ]] ||
-    ! grep -qx "Icon=$app_id" "$exports/applications/$app_id.desktop"; then
-    echo "error: the desktop entry, icon or metainfo was not exported under '$app_id'" >&2
+    ! grep -qx "Icon=$app_id" "$exports/applications/$app_id.desktop" ||
+    ! grep -q "version=\"$version\"" "$exports/metainfo/$app_id.metainfo.xml"; then
+    echo "error: the desktop entry, icon or metainfo ($version) was not exported under '$app_id'" >&2
     exit 1
 fi
 
-bundle="$out_dir/bowsers_image_viewer.flatpak"
+bundle="$out_dir/bowsers_image_viewer-$version.flatpak"
 flatpak build-bundle "$work_dir/repo" "$bundle" "$app_id" "$branch"
 echo "Built: $bundle"
 

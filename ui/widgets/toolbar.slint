@@ -1,7 +1,7 @@
 // toolbar.slint
 // Top toolbar: open action, panorama selector, view toggles, file actions, and settings menu.
 
-import { Palette, Metrics, BgColorMode, InterpolationMode, PanoramaMode } from "../theme.slint";
+import { Palette, Metrics, BgColorMode, InterpolationMode, PanoramaMode, EditTool } from "../theme.slint";
 import { Icons } from "../icons.slint";
 import { Tooltip } from "tooltip.slint";
 import { DropdownRow, DropdownFrame } from "dropdown_menu.slint";
@@ -62,6 +62,9 @@ export component Toolbar inherits Rectangle {
     cache-rendering-hint: true;
 
     in property <string> current-filename: "";
+    in property <bool> has-image: false;
+    in property <bool> video-active: false;
+    in property <EditTool> active-edit-tool: EditTool.none;
     in property <bool> is-favorited: false;
     in property <bool> filter-favorites: false;
     in property <bool> dark-mode: true;
@@ -71,14 +74,13 @@ export component Toolbar inherits Rectangle {
     in property <bool> panorama-enabled: false;
     in property <bool> show-tabs: true;
     in property <bool> remember-zoom: false;
-    in property <bool> find-recursive: false;
-    in property <bool> only-images: false;
     in property <bool> hot-reload: false;
     in property <bool> sync-split-view: false;
-    in property <bool> load-art-files: true;
     in property <bool> show-hover-info: false;
 
     in property <string> open-tooltip: @tr("Open image (Ctrl+O)");
+    in property <string> save-as-tooltip: @tr("Save as (Ctrl+S)");
+    in property <string> edit-tooltip: @tr("Edit");
     in property <string> panorama-tooltip: @tr("Panorama");
     in property <string> filter-favorites-tooltip: @tr("Filter favorites");
     in property <string> favorite-tooltip: root.is-favorited ? @tr("Remove from favorites") : @tr("Add to favorites");
@@ -94,6 +96,8 @@ export component Toolbar inherits Rectangle {
                                                 : @tr("Interpolation: pixel-perfect + grid");
 
     callback open-clicked <=> open-btn.clicked;
+    callback save-as-clicked();
+    callback edit-tool-selected(EditTool);
     callback panorama-selected(PanoramaMode);
     callback filter-favorites-clicked();
     callback copy-clicked();
@@ -101,14 +105,12 @@ export component Toolbar inherits Rectangle {
     callback print-clicked();
     callback open-folder-clicked();
     callback open-data-dir-clicked();
+    callback more-settings-clicked();
     callback dark-mode-toggled();
     callback show-tabs-toggled();
     callback remember-zoom-toggled();
-    callback find-recursive-toggled();
-    callback only-images-toggled();
     callback hot-reload-toggled();
     callback sync-split-view-toggled();
-    callback load-art-files-toggled();
     callback bg-color-changed();
     callback interpolation-changed();
     callback show-hover-info-toggled();
@@ -117,6 +119,7 @@ export component Toolbar inherits Rectangle {
     close-settings => {
         settings-popup.close();
         panorama-popup.close();
+        edit-popup.close();
     }
 
     height: Metrics.toolbar-height;
@@ -200,18 +203,6 @@ export component Toolbar inherits Rectangle {
             }
             DropdownRow {
                 icon: Icons.checkmark;
-                show-icon: root.find-recursive;
-                label: @tr("Find files recursively");
-                clicked => { root.find-recursive-toggled(); }
-            }
-            DropdownRow {
-                icon: Icons.checkmark;
-                show-icon: root.only-images;
-                label: @tr("Only search images");
-                clicked => { root.only-images-toggled(); }
-            }
-            DropdownRow {
-                icon: Icons.checkmark;
                 show-icon: root.hot-reload;
                 label: @tr("Hot reload");
                 clicked => { root.hot-reload-toggled(); }
@@ -224,12 +215,6 @@ export component Toolbar inherits Rectangle {
             }
             DropdownRow {
                 icon: Icons.checkmark;
-                show-icon: root.load-art-files;
-                label: @tr("Load art program files");
-                clicked => { root.load-art-files-toggled(); }
-            }
-            DropdownRow {
-                icon: Icons.checkmark;
                 show-icon: root.show-hover-info;
                 label: @tr("Show hover info") + "  [D]";
                 clicked => { root.show-hover-info-toggled(); }
@@ -239,12 +224,66 @@ export component Toolbar inherits Rectangle {
                 label: @tr("Open data dir");
                 clicked => { settings-popup.close(); root.open-data-dir-clicked(); }
             }
+            Rectangle {
+                height: Metrics.border-width;
+                background: Palette.border;
+            }
+            DropdownRow {
+                icon: Icons.settings;
+                label: @tr("More settings");
+                clicked => { settings-popup.close(); root.more-settings-clicked(); }
+            }
+        }
+    }
+
+    edit-popup := PopupWindow {
+        x: Metrics.spacing-sm + 80px;
+        y: root.height;
+        width: 210px;
+        close-policy: close-on-click-outside;
+
+        DropdownFrame {
+            DropdownRow {
+                icon: Icons.crop;
+                label: @tr("Crop");
+                clicked => { edit-popup.close(); root.edit-tool-selected(EditTool.crop); }
+            }
+            DropdownRow {
+                icon: Icons.brightness-contrast;
+                label: @tr("Brightness / Contrast");
+                clicked => { edit-popup.close(); root.edit-tool-selected(EditTool.brightness-contrast); }
+            }
+            DropdownRow {
+                icon: Icons.humidity;
+                label: @tr("Hue / Saturation / Value");
+                clicked => { edit-popup.close(); root.edit-tool-selected(EditTool.hsv); }
+            }
+            DropdownRow {
+                icon: Icons.math-curve;
+                label: @tr("Curves");
+                clicked => { edit-popup.close(); root.edit-tool-selected(EditTool.curves); }
+            }
+            DropdownRow {
+                icon: Icons.chart-cluster-bar;
+                label: @tr("Levels");
+                clicked => { edit-popup.close(); root.edit-tool-selected(EditTool.levels); }
+            }
+            DropdownRow {
+                icon: Icons.sequential-palette;
+                label: @tr("Color Balance");
+                clicked => { edit-popup.close(); root.edit-tool-selected(EditTool.color-balance); }
+            }
+            DropdownRow {
+                icon: Icons.dew-point-filled;
+                label: @tr("Vibrance / Saturation");
+                clicked => { edit-popup.close(); root.edit-tool-selected(EditTool.vibrance); }
+            }
         }
     }
 
     HorizontalLayout {
         padding-top: 2px;
-        spacing: Metrics.spacing-sm;
+        spacing: Metrics.spacing-xs;
         padding-left: Metrics.spacing-sm - 2px;
         padding-right: Metrics.spacing-sm - 2px;
 
@@ -257,6 +296,25 @@ export component Toolbar inherits Rectangle {
                 font-size: Metrics.font-size-sm;
                 vertical-alignment: center;
             }
+        }
+
+        ToolbarIconButton {
+            enabled: root.has-image && !root.video-active;
+            tooltip-text: root.save-as-tooltip;
+            has-icon: true;
+            icon: Icons.save;
+            icon-color: Palette.fg-muted;
+            clicked => { root.save-as-clicked(); }
+        }
+
+        ToolbarIconButton {
+            enabled: root.has-image && !root.video-active;
+            active: root.active-edit-tool != EditTool.none;
+            tooltip-text: root.edit-tooltip;
+            has-icon: true;
+            icon: Icons.edit;
+            icon-color: root.active-edit-tool != EditTool.none ? Palette.accent : Palette.fg-muted;
+            clicked => { edit-popup.show(); }
         }
 
         Rectangle { horizontal-stretch: 1; }

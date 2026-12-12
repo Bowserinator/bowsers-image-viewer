@@ -27,6 +27,7 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - Recursive search
 - Shuffle asnd slideshow
 - Can read Clip Studio Paint (csp) and Krita (kra) files
+- Non-destructive image editing (crop, brightness/contrast, HSV, curves, levels, color balance, vibrance) with undo/redo and Save As format conversion
 
 ## Features (For Nerds)
 
@@ -50,6 +51,7 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - `Left` / `Right` — previous / next image
 - `Home` / `End` — first / last image
 - `Ctrl+O` — open
+- `Ctrl+S` — save a copy as (converts format by extension, respects active edits and filters)
 - `Ctrl+C` — copy image to clipboard
 - `Ctrl+V` — paste an image from the clipboard into a new tab
 - `Ctrl+P` — print
@@ -63,7 +65,8 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - `h` — toggle heatmap
 - `d` — toggle hover info (pixel coordinates and color under the cursor)
 - `Shift+1` … `Shift+5` — rate the current JPEG 1–5 stars
-- `Ctrl+Z` — undo the last rating change
+- `Ctrl+Z` — undo the last image edit or rating change
+- `Ctrl+Shift+Z` / `Ctrl+Y` — redo the last undone image edit
 - `Ctrl+,` / `Ctrl+.` — rotate left / rotate right
 - `r` / `Shift+R` — rotate right / rotate left
 - `Ctrl+F` — flip horizontal

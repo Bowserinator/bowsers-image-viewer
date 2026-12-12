@@ -14,6 +14,7 @@
 #include "processing/vectorscope.hpp"
 #include "ui/gl_api.hpp"
 #include "ui/gl_program.hpp"
+#include "ui/gpu_edits.hpp"
 #include "ui/gpu_filters.hpp"
 #include "ui/gpu_panorama.hpp"
 #include "ui/gpu_scopes.hpp"
@@ -158,6 +159,25 @@ struct FilterKey {
     bool operator==(const FilterKey&) const = default;
 };
 
+struct EditBaseKey {
+    std::uint64_t src_gen     = 0;
+    std::uint64_t actions_gen = 0;
+
+    bool operator==(const EditBaseKey&) const = default;
+};
+
+struct EditPreviewKey {
+    std::uint64_t base_tex_gen = 0;
+    std::uint64_t preview_gen  = 0;
+
+    bool operator==(const EditPreviewKey&) const = default;
+};
+
+bool has_non_identity(const std::vector<edit::EditAction>& actions) noexcept {
+    return std::any_of(actions.begin(), actions.end(),
+        [](const edit::EditAction& a) { return !edit::is_identity(a); });
+}
+
 struct FxKey {
     std::uint64_t src  = 0;
     channel::Mode mode = channel::Mode::RGB;
@@ -187,15 +207,24 @@ struct Published {
 struct PaneSlot {
     std::shared_ptr<const colors::RgbaBuffer> source;
     bool source_dirty         = false;
-    std::uint64_t src_gen     = 0;
-    std::uint64_t base_gen    = 0;
-    std::uint64_t content_gen = 0;
+    std::uint64_t src_gen          = 0;
+    std::uint64_t edit_actions_gen = 0;
+    std::uint64_t edit_preview_gen = 0;
+    std::uint64_t edit_base_gen    = 0;
+    std::uint64_t edited_gen       = 0;
+    std::uint64_t base_gen         = 0;
+    std::uint64_t content_gen      = 0;
+
+    std::vector<edit::EditAction> edit_actions;
+    std::optional<edit::EditAction> edit_preview;
 
     channel::Mode mode = channel::Mode::RGB;
     bool heatmap       = false;
     channel::Params params;
     GpuImageView::Scope scope = GpuImageView::Scope::None;
 
+    EditBaseKey edit_base_key;
+    EditPreviewKey edit_preview_key;
     FxKey fx_key;
     FilterKey filter_key;
     TileKey tile_key;
@@ -207,9 +236,13 @@ struct PaneSlot {
     std::size_t scope_plot_next = 0;
 
     PanoramaCamera pano_cam;
+    std::function<void(std::shared_ptr<const colors::RgbaBuffer>)> pending_edit_base_read;
+    std::function<void(std::shared_ptr<const colors::RgbaBuffer>)> pending_edited_read;
     std::function<void(std::shared_ptr<const colors::RgbaBuffer>)> pending_read;
 
     Tex src;
+    Tex edit_base;
+    Tex edited;
     Tex fx;
     Tex mid;
     Tex filtered;
@@ -250,6 +283,11 @@ struct GpuImageView::Impl {
     bool warned_output_clamp     = false;
     bool warned_panorama_failure = false;
     bool tile_ready              = false;
+
+    GpuEdits edits;
+    bool edits_attempted = false;
+    bool edits_ready     = false;
+    bool edits_failed    = false;
 
     GpuFilters filters;
     bool filters_attempted  = false;
@@ -408,6 +446,7 @@ struct GpuImageView::Impl {
         if (hooks.availability)
             hooks.availability(false);
         for (auto& [pid, slot] : panes) {
+            clear_pending_reads(slot);
             if (slot.source && hooks.rejected)
                 hooks.rejected(pid, std::exchange(slot.source, nullptr));
             if (slot.scope != Scope::None && hooks.scope_unavailable)
@@ -485,9 +524,18 @@ struct GpuImageView::Impl {
             window->request_redraw();
     }
 
+    void clear_pending_reads(PaneSlot& slot) {
+        if (slot.pending_edit_base_read)
+            std::exchange(slot.pending_edit_base_read, nullptr)(nullptr);
+        if (slot.pending_edited_read)
+            std::exchange(slot.pending_edited_read, nullptr)(nullptr);
+        if (slot.pending_read)
+            std::exchange(slot.pending_read, nullptr)(nullptr);
+    }
+
     void teardown_slot_textures(PaneSlot& slot, bool immediate) {
-        for (Tex* t : {&slot.src, &slot.fx, &slot.mid, &slot.filtered, &slot.tiled, &slot.pano, &slot.scope_plot[0],
-                 &slot.scope_plot[1]}) {
+        for (Tex* t : {&slot.src, &slot.edit_base, &slot.edited, &slot.fx, &slot.mid, &slot.filtered, &slot.tiled,
+                 &slot.pano, &slot.scope_plot[0], &slot.scope_plot[1]}) {
             if (immediate)
                 destroy(*t);
             else
@@ -497,19 +545,23 @@ struct GpuImageView::Impl {
 
     void teardown() {
         if (ready) {
+            edits.teardown();
             filters.teardown();
             scopes.teardown();
             panorama.teardown();
             for (auto& [pid, slot] : panes) {
                 (void)pid;
+                clear_pending_reads(slot);
                 teardown_slot_textures(slot, true);
-                slot.pub_image = {};
-                slot.pub_tiled = {};
-                slot.pub_pano  = {};
-                slot.fx_key    = {};
-                slot.filter_key = {};
-                slot.tile_key  = {};
-                slot.pano_key  = {};
+                slot.pub_image        = {};
+                slot.pub_tiled        = {};
+                slot.pub_pano         = {};
+                slot.edit_base_key    = {};
+                slot.edit_preview_key = {};
+                slot.fx_key           = {};
+                slot.filter_key       = {};
+                slot.tile_key         = {};
+                slot.pano_key         = {};
                 if (slot.source)
                     slot.source_dirty = true;
                 slot.scope_stale = true;
@@ -537,6 +589,8 @@ struct GpuImageView::Impl {
         vao                 = 0;
         tile_attempted      = false;
         tile_ready          = false;
+        edits_attempted     = false;
+        edits_ready         = false;
         filters_attempted   = false;
         filters_ready       = false;
         scopes_attempted    = false;
@@ -675,6 +729,20 @@ struct GpuImageView::Impl {
         return tile_ready;
     }
 
+    bool ensure_edits() {
+        if (edits_failed)
+            return false;
+        if (!edits_attempted) {
+            edits_attempted = true;
+            edits_ready     = edits.setup({&gl, fbo, vbo, attrib_resample});
+            if (!edits_ready) {
+                edits.teardown();
+                butil::log.warn("GPU image edits unavailable; using CPU path");
+            }
+        }
+        return edits_ready;
+    }
+
     bool ensure_filters() {
         if (!filters_attempted) {
             filters_attempted = true;
@@ -713,9 +781,17 @@ struct GpuImageView::Impl {
             t.id, slint::Size<std::uint32_t>{static_cast<std::uint32_t>(t.w), static_cast<std::uint32_t>(t.h)});
     }
 
+    static bool edits_active(const PaneSlot& slot) noexcept {
+        return has_non_identity(slot.edit_actions) || (slot.edit_preview && !edit::is_identity(*slot.edit_preview));
+    }
+
     static bool effect_active(const PaneSlot& slot) { return slot.mode != channel::Mode::RGB || slot.heatmap; }
 
     void release_derived(PaneSlot& slot) {
+        retire(slot.edit_base);
+        retire(slot.edited);
+        slot.edit_base_key    = {};
+        slot.edit_preview_key = {};
         retire(slot.fx);
         slot.fx_key = {};
         retire(slot.mid);
@@ -728,6 +804,7 @@ struct GpuImageView::Impl {
     }
 
     void reject_source(int pid, PaneSlot& slot, std::string_view reason) {
+        clear_pending_reads(slot);
         auto rejected = std::exchange(slot.source, nullptr);
         if (rejected)
             butil::log.warn("GPU path rejected a {}x{} image: {} (texture limit {}){}", rejected->width, rejected->height,
@@ -758,55 +835,66 @@ struct GpuImageView::Impl {
         if (!allocate(slot.src, slot.source->width, slot.source->height, false, slot.source->pixels.data()))
             return reject_source(pid, slot, "texture upload failed");
         ++slot.src_gen;
+        ++slot.edit_base_gen;
+        ++slot.edited_gen;
         ++slot.base_gen;
         ++slot.content_gen;
-        slot.filter_key = {};
-        slot.tile_key   = {};
-        slot.pano_key   = {};
-        slot.pub_tiled  = {};
+        slot.edit_base_key    = {};
+        slot.edit_preview_key = {};
+        slot.fx_key           = {};
+        slot.filter_key       = {};
+        slot.tile_key         = {};
+        slot.pano_key         = {};
+        slot.pub_tiled        = {};
     }
 
-    void answer_pending_read(PaneSlot& slot, const Tex* base) {
-        if (!slot.pending_read)
-            return;
-        auto done = std::exchange(slot.pending_read, nullptr);
-        if (base != &slot.fx || !slot.fx.id)
-            return done(nullptr);
+    std::shared_ptr<colors::RgbaBuffer> read_texture(const Tex& tex) {
+        if (!tex.id || tex.w <= 0 || tex.h <= 0)
+            return nullptr;
         auto buf    = std::make_shared<colors::RgbaBuffer>();
-        buf->width  = slot.fx.w;
-        buf->height = slot.fx.h;
+        buf->width  = tex.w;
+        buf->height = tex.h;
         buf->pixels.resize(buf->pixel_count() * kBYTES_PER_PIXEL);
         gl.BindFramebuffer(g::kFRAMEBUFFER, fbo);
-        gl.FramebufferTexture2D(g::kFRAMEBUFFER, g::kCOLOR_ATTACHMENT0, g::kTEXTURE_2D, slot.fx.id, 0);
+        gl.FramebufferTexture2D(g::kFRAMEBUFFER, g::kCOLOR_ATTACHMENT0, g::kTEXTURE_2D, tex.id, 0);
         if (gl.CheckFramebufferStatus(g::kFRAMEBUFFER) != g::kFRAMEBUFFER_COMPLETE)
-            return done(nullptr);
+            return nullptr;
         gl.PixelStorei(g::kPACK_ALIGNMENT, 1);
-        gl.ReadPixels(0, 0, slot.fx.w, slot.fx.h, g::kRGBA, g::kUNSIGNED_BYTE, buf->pixels.data());
+        gl.ReadPixels(0, 0, tex.w, tex.h, g::kRGBA, g::kUNSIGNED_BYTE, buf->pixels.data());
         gl.PixelStorei(g::kPACK_ALIGNMENT, 4);
-        done(std::move(buf));
+        if (had_error())
+            return nullptr;
+        return buf;
     }
 
-    void update_scope(int pid, PaneSlot& slot) {
-        if (slot.scope == Scope::None || !slot.src.id)
+    void answer_read(std::function<void(std::shared_ptr<const colors::RgbaBuffer>)>& pending, const Tex* tex) {
+        if (!pending)
+            return;
+        auto done = std::exchange(pending, nullptr);
+        done(tex ? read_texture(*tex) : nullptr);
+    }
+
+    void update_scope(int pid, PaneSlot& slot, Tex& source_tex) {
+        if (slot.scope == Scope::None || !source_tex.id)
             return;
         if (!ensure_scopes()) {
             if (hooks.scope_unavailable)
                 hooks.scope_unavailable(pid);
             return;
         }
-        if (!slot.scope_stale && slot.scope_gen == slot.src_gen)
+        if (!slot.scope_stale && slot.scope_gen == slot.edited_gen)
             return;
-        set_filter(slot.src, g::kNEAREST);
+        set_filter(source_tex, g::kNEAREST);
         bool ok = false;
         if (slot.scope == Scope::Histogram) {
             channel::HistogramCounts counts{};
-            ok = scopes.histogram(slot.src.id, slot.src.w, slot.src.h, counts);
+            ok = scopes.histogram(source_tex.id, source_tex.w, source_tex.h, counts);
             if (ok && hooks.show_histogram)
                 hooks.show_histogram(pid, counts);
         } else {
             Tex& plot = slot.scope_plot[slot.scope_plot_next];
             ok        = allocate(plot, channel::kVECTORSCOPE_SIZE, channel::kVECTORSCOPE_SIZE, false, nullptr) &&
-                scopes.vectorscope(slot.src.id, slot.src.w, slot.src.h, plot.id);
+                scopes.vectorscope(source_tex.id, source_tex.w, source_tex.h, plot.id);
             if (ok) {
                 slot.scope_plot_next ^= 1;
                 if (hooks.show_vectorscope)
@@ -818,7 +906,7 @@ struct GpuImageView::Impl {
                 hooks.scope_unavailable(pid);
             return;
         }
-        slot.scope_gen   = slot.src_gen;
+        slot.scope_gen   = slot.edited_gen;
         slot.scope_stale = false;
     }
 
@@ -894,22 +982,109 @@ struct GpuImageView::Impl {
     void render_pane(int pid, PaneSlot& slot) {
         if (slot.source_dirty)
             upload_source(pid, slot);
-        update_scope(pid, slot);
-        if (!slot.src.id || !hooks.inputs)
+        if (!slot.src.id) {
+            clear_pending_reads(slot);
             return;
-        auto in = hooks.inputs(pid);
-        if (in.image_w <= 0 || in.image_h <= 0)
-            return;
-        in.image_w = slot.src.w;
-        in.image_h = slot.src.h;
+        }
 
-        Tex* base = &slot.src;
+        const bool has_actions = has_non_identity(slot.edit_actions);
+        const bool has_preview = slot.edit_preview && !edit::is_identity(*slot.edit_preview);
+        const bool any_edits   = has_actions || has_preview;
+        bool edits_ok          = true;
+
+        Tex* edit_base_tex = &slot.src;
+        if (has_actions && !edits_failed) {
+            const EditBaseKey bkey{slot.src_gen, slot.edit_actions_gen};
+            if (!slot.edit_base.id || bkey != slot.edit_base_key) {
+                auto [bw, bh] = edit::edited_dimensions(slot.src.w, slot.src.h, slot.edit_actions);
+                if (bw > 0 && bh > 0 && bw <= max_texture && bh <= max_texture && ensure_edits() &&
+                    allocate(slot.edit_base, bw, bh, false, nullptr) &&
+                    edits.render_stack(slot.src.id, slot.src.w, slot.src.h, slot.edit_actions, std::nullopt,
+                        slot.edit_base.id, bw, bh)) {
+                    slot.edit_base_key = bkey;
+                } else {
+                    edits_ok = false;
+                    retire(slot.edit_base);
+                    slot.edit_base_key = {};
+                }
+                ++slot.edit_base_gen;
+                ++slot.edited_gen;
+                ++slot.base_gen;
+                ++slot.content_gen;
+            }
+            if (slot.edit_base.id)
+                edit_base_tex = &slot.edit_base;
+        } else if (slot.edit_base.id) {
+            retire(slot.edit_base);
+            slot.edit_base_key = {};
+            ++slot.edit_base_gen;
+            ++slot.edited_gen;
+            ++slot.base_gen;
+            ++slot.content_gen;
+        }
+
+        Tex* edited_tex = edit_base_tex;
+        if (edits_ok && !edits_failed && has_preview) {
+            const EditPreviewKey pkey{slot.edit_base_gen, slot.edit_preview_gen};
+            if (!slot.edited.id || pkey != slot.edit_preview_key) {
+                auto [ew, eh] = edit::edited_dimensions(edit_base_tex->w, edit_base_tex->h, {}, slot.edit_preview);
+                if (ew > 0 && eh > 0 && ew <= max_texture && eh <= max_texture && ensure_edits() &&
+                    allocate(slot.edited, ew, eh, false, nullptr) &&
+                    edits.render_action(edit_base_tex->id, edit_base_tex->w, edit_base_tex->h,
+                        *slot.edit_preview, slot.edited.id, ew, eh)) {
+                    slot.edit_preview_key = pkey;
+                } else {
+                    edits_ok = false;
+                    retire(slot.edited);
+                    slot.edit_preview_key = {};
+                }
+                ++slot.edited_gen;
+                ++slot.base_gen;
+                ++slot.content_gen;
+            }
+            if (slot.edited.id)
+                edited_tex = &slot.edited;
+        } else if (slot.edited.id) {
+            retire(slot.edited);
+            slot.edit_preview_key = {};
+            ++slot.edited_gen;
+            ++slot.base_gen;
+            ++slot.content_gen;
+        }
+
+        if (any_edits && !edits_ok && !edits_failed) {
+            edits_failed = true;
+            butil::log.warn("GPU image edits unavailable; falling back to CPU edits");
+            if (hooks.edits_unavailable)
+                hooks.edits_unavailable();
+        }
+
+        answer_read(slot.pending_edit_base_read,
+            (!edits_failed && has_actions && edit_base_tex != &slot.src) ? edit_base_tex : nullptr);
+        answer_read(slot.pending_edited_read,
+            (!edits_failed && any_edits && edited_tex != &slot.src) ? edited_tex : nullptr);
+
+        update_scope(pid, slot, *edited_tex);
+        if (!hooks.inputs) {
+            answer_read(slot.pending_read, nullptr);
+            return;
+        }
+        auto in = hooks.inputs(pid);
+        if (in.image_w <= 0 || in.image_h <= 0) {
+            answer_read(slot.pending_read, nullptr);
+            return;
+        }
+        in.image_w = edited_tex->w;
+        in.image_h = edited_tex->h;
+
+        Tex* base = edited_tex;
         if (effect_active(slot) && ensure_filters() && filters.supports(slot.mode)) {
-            const FxKey key{slot.src_gen, slot.mode, slot.heatmap, slot.params};
+            const FxKey key{slot.edited_gen, slot.mode, slot.heatmap, slot.params};
             if (!slot.fx.id || key != slot.fx_key) {
-                set_filter(slot.src, g::kNEAREST);
-                if (allocate(slot.fx, slot.src.w, slot.src.h, false, nullptr) &&
-                    filters.render(slot.src.id, slot.src.w, slot.src.h, slot.mode, slot.params, slot.heatmap, slot.fx.id)) {
+                set_filter(*edited_tex, g::kNEAREST);
+                if (allocate(slot.fx, edited_tex->w, edited_tex->h, false, nullptr) &&
+                    filters.render(edited_tex->id, edited_tex->w, edited_tex->h, slot.mode, slot.params,
+                        slot.heatmap, slot.fx.id)) {
                     slot.fx_key = key;
                 } else {
                     butil::log.warn("GPU analysis view failed; showing the image unmodified");
@@ -934,7 +1109,7 @@ struct GpuImageView::Impl {
             }
         }
 
-        answer_pending_read(slot, base);
+        answer_read(slot.pending_read, base != &slot.src ? base : nullptr);
 
         if (slot.pano_cam.mode != PanoramaProjection::None) {
             const int out_w = output_extent(in.view_w, in.pixel_ratio, "panorama");
@@ -1120,10 +1295,66 @@ void GpuImageView::set_panorama(int pane_id, const PanoramaCamera& cam) {
         impl.window->request_redraw();
 }
 
+void GpuImageView::set_edits(int pane_id, std::vector<edit::EditAction> actions,
+    std::optional<edit::EditAction> preview) {
+    auto& impl = *m_impl;
+    auto& slot = impl.panes[pane_id];
+    if (preview && edit::is_identity(*preview))
+        preview.reset();
+    bool changed = false;
+    if (slot.edit_actions != actions) {
+        slot.edit_actions = std::move(actions);
+        ++slot.edit_actions_gen;
+        changed = true;
+    }
+    if (slot.edit_preview != preview) {
+        slot.edit_preview = std::move(preview);
+        ++slot.edit_preview_gen;
+        changed = true;
+    }
+    if (!changed)
+        return;
+    if (impl.window)
+        impl.window->request_redraw();
+}
+
+void GpuImageView::read_edit_base(int pane_id, std::function<void(std::shared_ptr<const colors::RgbaBuffer>)> done) {
+    auto& impl = *m_impl;
+    auto it    = impl.panes.find(pane_id);
+    const bool has_src = it != impl.panes.end() && (it->second.src.id || (it->second.source && it->second.source->valid()));
+    if (!impl.ready || impl.edits_failed || !has_src || !has_non_identity(it->second.edit_actions)) {
+        done(nullptr);
+        return;
+    }
+    if (it->second.pending_edit_base_read)
+        it->second.pending_edit_base_read(nullptr);
+    it->second.pending_edit_base_read = std::move(done);
+    if (impl.window)
+        impl.window->request_redraw();
+}
+
+void GpuImageView::read_edited(int pane_id, std::function<void(std::shared_ptr<const colors::RgbaBuffer>)> done) {
+    auto& impl = *m_impl;
+    auto it    = impl.panes.find(pane_id);
+    const bool has_src = it != impl.panes.end() && (it->second.src.id || (it->second.source && it->second.source->valid()));
+    if (!impl.ready || impl.edits_failed || !has_src || !Impl::edits_active(it->second)) {
+        done(nullptr);
+        return;
+    }
+    if (it->second.pending_edited_read)
+        it->second.pending_edited_read(nullptr);
+    it->second.pending_edited_read = std::move(done);
+    if (impl.window)
+        impl.window->request_redraw();
+}
+
 void GpuImageView::read_filtered(int pane_id, std::function<void(std::shared_ptr<const colors::RgbaBuffer>)> done) {
     auto& impl = *m_impl;
     auto it    = impl.panes.find(pane_id);
-    if (!impl.ready || it == impl.panes.end() || !it->second.src.id || !Impl::effect_active(it->second)) {
+    const bool has_src = it != impl.panes.end() && (it->second.src.id || (it->second.source && it->second.source->valid()));
+    const bool active  = it != impl.panes.end() &&
+                         (Impl::effect_active(it->second) || (Impl::edits_active(it->second) && !impl.edits_failed));
+    if (!impl.ready || !has_src || !active) {
         done(nullptr);
         return;
     }
@@ -1158,8 +1389,7 @@ void GpuImageView::set_source(int pane_id, std::shared_ptr<const colors::RgbaBuf
 void GpuImageView::remove_pane(int pane_id) {
     auto& impl = *m_impl;
     if (auto it = impl.panes.find(pane_id); it != impl.panes.end()) {
-        if (it->second.pending_read)
-            std::exchange(it->second.pending_read, nullptr)(nullptr);
+        impl.clear_pending_reads(it->second);
         impl.pending_remove.push_back(pane_id);
         if (impl.window)
             impl.window->request_redraw();

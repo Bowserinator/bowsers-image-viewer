@@ -56,6 +56,8 @@ inline constexpr std::string_view kSTORE_KEY_RECURSIVE             = "find_files
 inline constexpr std::string_view kSTORE_KEY_LOAD_ART_FILES        = "load_art_files";
 inline constexpr std::string_view kSTORE_KEY_SHOW_TABS             = "show_tabs";
 inline constexpr std::string_view kSTORE_KEY_SYNC_SPLIT_VIEW       = "sync_split_view";
+inline constexpr std::string_view kSTORE_KEY_REVERSE_PANORAMA_PITCH = "reverse_panorama_pitch";
+inline constexpr std::string_view kSTORE_KEY_EDIT_PANEL_POS        = "edit_panel_pos";
 
 class Store {
 public:

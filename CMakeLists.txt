@@ -1,5 +1,18 @@
 cmake_minimum_required(VERSION 3.24)
-project(bowsers_image_viewer LANGUAGES CXX)
+
+set(_biv_version_file "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_biv_version_file}")
+if(NOT EXISTS "${_biv_version_file}")
+    message(FATAL_ERROR "Missing VERSION file at ${_biv_version_file}")
+endif()
+file(READ "${_biv_version_file}" BIV_VERSION)
+string(STRIP "${BIV_VERSION}" BIV_VERSION)
+if(NOT BIV_VERSION MATCHES "^([0-9]+(\\.[0-9]+)?(\\.[0-9]+)?(\\.[0-9]+)?)([+-].*)?$")
+    message(FATAL_ERROR "Invalid version string '${BIV_VERSION}' in ${_biv_version_file}")
+endif()
+set(_biv_cmake_version "${CMAKE_MATCH_1}")
+
+project(bowsers_image_viewer VERSION ${_biv_cmake_version} LANGUAGES CXX)
 
 # The Windows cross toolchain is selected with -DCMAKE_TOOLCHAIN_FILE=... at
 # configure time. Keep the normal native build path unchanged.
@@ -189,6 +202,7 @@ add_executable(bowsers_image_viewer
     src/ui/image_loader.cpp
     src/ui/gl_api.cpp
     src/ui/gl_program.cpp
+    src/ui/gpu_edits.cpp
     src/ui/gpu_filters.cpp
     src/ui/gpu_image.cpp
     src/ui/gpu_panorama.cpp
@@ -201,6 +215,8 @@ add_executable(bowsers_image_viewer
     src/ui/sidebar/metadata.cpp
     src/image/image_document.cpp
     src/image/decode.cpp
+    src/image/encode.cpp
+    src/processing/edit_stack.cpp
     src/image/thumbnail.cpp
     src/image/box_downscaler.cpp
     src/image/resize.cpp
@@ -231,7 +247,11 @@ slint_target_sources(bowsers_image_viewer ui/app.slint EDITION 1.19)
 
 target_compile_features(bowsers_image_viewer PRIVATE cxx_std_23)
 
+configure_file(cmake/biv_version.hpp.in
+    ${CMAKE_CURRENT_BINARY_DIR}/generated/biv_version.hpp @ONLY)
+
 target_include_directories(bowsers_image_viewer PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}/generated
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/third_party/portable-file-dialogs
@@ -375,6 +395,7 @@ if(UNIX AND NOT APPLE AND BIV_ENABLE_LINUX_DESKTOP_INTEGRATION)
     set(biv_metainfo io.github.Bowserinator.BowsersImageViewer.metainfo.xml)
     configure_file(share/applications/bowsers_image_viewer.desktop.in
         ${CMAKE_CURRENT_BINARY_DIR}/share/applications/${BIV_APP_ID}.desktop @ONLY)
+    string(TIMESTAMP BIV_BUILD_DATE "%Y-%m-%d" UTC)
     configure_file(share/metainfo/${biv_metainfo}.in
         ${CMAKE_CURRENT_BINARY_DIR}/share/metainfo/${biv_metainfo} @ONLY)
 
