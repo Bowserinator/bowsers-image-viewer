@@ -559,7 +559,7 @@ export component ViewportPane inherits Rectangle {
                 width: msg-text.preferred-width;
                 height: msg-text.preferred-height;
                 msg-text := Text {
-                    text: root.pane.image-loading ? @tr("Loading image...") : root.pane.viewport-message;
+                    text: root.pane.viewport-message != "" ? root.pane.viewport-message : @tr("Loading image...");
                     color: Palette.fg-muted;
                     font-size: Metrics.font-size-md;
                 }

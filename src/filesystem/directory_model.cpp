@@ -337,4 +337,12 @@ bool DirectoryModel::delete_current() {
     return true;
 }
 
+void DirectoryModel::remove_current_sibling() {
+    if (m_siblings.empty())
+        return;
+    m_siblings.erase(m_siblings.begin() + static_cast<long>(m_index));
+    if (m_index >= m_siblings.size() && !m_siblings.empty())
+        m_index = m_siblings.size() - 1;
+}
+
 }  // namespace biv

@@ -32,6 +32,7 @@ public:
     void resort(SortMode mode, bool descending = false, bool include_art = true);
     void append_siblings(std::vector<ImageSource>&& extra);
     bool delete_current();
+    void remove_current_sibling();
 
 private:
     DirectoryModel() = default;

@@ -64,6 +64,20 @@ export global Strings {
     out property <string> rating-failed: @tr("Couldn't change rating");
     out property <string> rating-undo-failed: @tr("Couldn't undo rating change");
 
+    // ---- Deleting ----
+    out property <string> delete-file-title: @tr("Delete file");
+    pure public function delete-file-message(name: string) -> string {
+        return @tr("Move \"{}\" to the trash?", name);
+    }
+    out property <string> delete-confirm-button: @tr("Delete");
+    out property <string> delete-unsupported: @tr("This file can't be deleted");
+    out property <string> delete-failed: @tr("Couldn't delete file");
+    pure public function file-recycled(name: string) -> string {
+        return @tr("{} recycled", name);
+    }
+    out property <string> file-restored: @tr("File restored");
+    out property <string> file-restore-failed: @tr("Couldn't restore file");
+
     // ---- Metadata page ----
     // Section titles, field names and a few values arrive from C++ as the
     // English text below; this returns them translated.

@@ -40,11 +40,13 @@ export component AdvancedSettingsModal inherits Rectangle {
     in property <bool> only-images: false;
     in property <bool> load-art-files: true;
     in property <bool> find-recursive: false;
+    in property <bool> confirm-before-delete: true;
     in property <bool> reverse-panorama-pitch: true;
 
     callback only-images-toggled(bool);
     callback load-art-files-toggled(bool);
     callback find-recursive-toggled(bool);
+    callback confirm-before-delete-toggled(bool);
     callback reverse-panorama-pitch-toggled(bool);
     callback closed();
 
@@ -138,6 +140,13 @@ export component AdvancedSettingsModal inherits Rectangle {
                         description: @tr("Also search subdirs breadth-first");
                         checked: root.find-recursive;
                         toggled(c) => { root.find-recursive-toggled(c); }
+                    }
+
+                    SettingCheckRow {
+                        label: @tr("Confirm before deleting file");
+                        description: @tr("Ask for confirmation before moving a file to the trash");
+                        checked: root.confirm-before-delete;
+                        toggled(c) => { root.confirm-before-delete-toggled(c); }
                     }
                 }
 

@@ -1,0 +1,50 @@
+// Radio-style row shared by the sidebar and the floating settings panel.
+import { Palette, Metrics } from "../theme.slint";
+
+export component RadioOption inherits Rectangle {
+    in property <string> label;
+    in property <color> tint;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    callback clicked <=> touch.clicked;
+
+    height: 22px;
+    opacity: root.enabled ? 1.0 : 0.4;
+    horizontal-stretch: 1;
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+    }
+
+    HorizontalLayout {
+
+        padding-right: Metrics.spacing-sm;
+        spacing: Metrics.spacing-sm;
+        alignment: start;
+
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            border-radius: self.width / 2;
+            border-width: 2px;
+            border-color: root.active ? root.tint : Palette.fg-disabled;
+            y: (parent.height - self.height) / 2;
+
+            if root.active: Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 8px;
+                height: 8px;
+                border-radius: self.width / 2;
+                background: root.tint;
+            }
+        }
+
+        Text {
+            text: root.label;
+            color: root.active ? Palette.fg-primary : Palette.fg-muted;
+            vertical-alignment: center;
+        }
+    }
+}

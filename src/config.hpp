@@ -41,9 +41,10 @@ inline constexpr std::array<std::string_view, 14> kIMAGE_EXTENSIONS{
     ".jxl",
 };
 
-inline constexpr std::array<std::string_view, 2> kART_EXTENSIONS{
+inline constexpr std::array<std::string_view, 3> kART_EXTENSIONS{
     ".clip",
     ".kra",
+    ".ora",
 };
 
 // ---- Video extensions ----
@@ -89,7 +90,7 @@ inline constexpr auto kALL_EXTENSIONS = kIMAGE_EXTENSIONS;
 #endif
 
 // Extensions whose format can contain an alpha channel.
-inline constexpr std::array<std::string_view, 11> kTRANSPARENT_EXTENSIONS{
+inline constexpr std::array<std::string_view, 12> kTRANSPARENT_EXTENSIONS{
     ".png",
     ".gif",
     ".tga",
@@ -101,6 +102,7 @@ inline constexpr std::array<std::string_view, 11> kTRANSPARENT_EXTENSIONS{
     ".jxl",
     ".clip",
     ".kra",
+    ".ora",
 };
 
 inline bool is_supported_extension(std::string_view lower_ext, bool include_videos, bool include_art) {
@@ -157,6 +159,9 @@ inline constexpr std::size_t kSUPERPIXEL_COUNT   = 64;
 // Fixed iteration count for the SLIC superpixel clustering loop (assign +
 // recenter each iteration); SLIC typically converges well before this.
 inline constexpr int kSLIC_ITERATIONS = 10;
+
+// Notan posterize: the lightest tone is this percent of full white.
+inline constexpr int kNOTAN_MAX_TONE_PERCENT = 95;
 
 // ---- Thumbnails ----
 inline constexpr int kDEFAULT_THUMBNAIL_MAX_DIM = 128;

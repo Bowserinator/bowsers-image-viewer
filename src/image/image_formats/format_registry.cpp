@@ -2,6 +2,7 @@
 
 #include "image/image_formats/clip_decoder.hpp"
 #include "image/image_formats/kra_decoder.hpp"
+#include "image/image_formats/ora_decoder.hpp"
 #include "util/image_format.hpp"
 
 #ifdef BIV_ENABLE_JPEG
@@ -69,6 +70,7 @@ public:
 FormatRegistry::FormatRegistry() {
     m_decoders.push_back(std::make_unique<ClipDecoder>());
     m_decoders.push_back(std::make_unique<KraDecoder>());
+    m_decoders.push_back(std::make_unique<OraDecoder>());
 #ifdef BIV_ENABLE_JPEG
     m_decoders.push_back(std::make_unique<JpegFormatDecoder>());
 #endif

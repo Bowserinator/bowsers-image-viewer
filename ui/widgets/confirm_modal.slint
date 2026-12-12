@@ -1,6 +1,7 @@
 // Centered confirmation dialog for discarding unsaved image edits.
 
 import { Palette, Metrics } from "../theme.slint";
+import { Strings } from "../strings.slint";
 import { PanelActionButton } from "floating_panel.slint";
 
 export component ConfirmDiscardModal inherits Rectangle {
@@ -71,12 +72,127 @@ export component ConfirmDiscardModal inherits Rectangle {
                 Rectangle {
                     width: 82px;
                     height: 26px;
+                    action-focus := FocusScope {
+                        init => { self.focus(); }
+                        key-pressed(event) => {
+                            if (event.text == Key.Return) {
+                                root.confirmed();
+                                return accept;
+                            }
+                            if (event.text == Key.Escape) {
+                                root.cancelled();
+                                return accept;
+                            }
+                            reject
+                        }
+
+                        PanelActionButton {
+                            width: 100%;
+                            height: 100%;
+                            text: @tr("Discard");
+                            primary: true;
+                            focused: action-focus.has-focus;
+                            clicked => { root.confirmed(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Centered confirmation dialog for moving the current file to the trash.
+export component ConfirmDeleteModal inherits Rectangle {
+    in property <string> file-name: "";
+    callback confirmed();
+    callback cancelled();
+
+    background: #00000080;
+
+    TouchArea {
+        clicked => { root.cancelled(); }
+    }
+
+    card := Rectangle {
+        width: min(380px, root.width - 32px);
+        height: content.preferred-height + 2 * Metrics.border-width;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Palette.bg-panel;
+        border-width: Metrics.border-width;
+        border-color: Palette.border-strong;
+
+        TouchArea { }
+
+        content := VerticalLayout {
+            padding: Metrics.border-width;
+
+            VerticalLayout {
+                padding: Metrics.spacing-md;
+                spacing: Metrics.spacing-sm;
+
+                Text {
+                    text: Strings.delete-file-title;
+                    color: Palette.fg-primary;
+                    font-size: Metrics.font-size-md;
+                    font-weight: 600;
+                }
+
+                Text {
+                    text: Strings.delete-file-message(root.file-name);
+                    color: Palette.fg-muted;
+                    font-size: Metrics.font-size-sm;
+                    wrap: word-wrap;
+                }
+            }
+
+            Rectangle {
+                height: Metrics.border-width;
+                background: Palette.border;
+            }
+
+            HorizontalLayout {
+                padding: Metrics.spacing-sm;
+                padding-right: Metrics.spacing-md;
+                spacing: Metrics.spacing-sm;
+                alignment: end;
+
+                Rectangle {
+                    width: 76px;
+                    height: 26px;
                     PanelActionButton {
                         width: 100%;
                         height: 100%;
-                        text: @tr("Discard");
-                        primary: true;
-                        clicked => { root.confirmed(); }
+                        text: @tr("Cancel");
+                        clicked => { root.cancelled(); }
+                    }
+                }
+
+                Rectangle {
+                    width: 82px;
+                    height: 26px;
+                    action-focus := FocusScope {
+                        init => { self.focus(); }
+                        key-pressed(event) => {
+                            if (event.text == Key.Return) {
+                                root.confirmed();
+                                return accept;
+                            }
+                            if (event.text == Key.Escape) {
+                                root.cancelled();
+                                return accept;
+                            }
+                            reject
+                        }
+
+                        PanelActionButton {
+                            width: 100%;
+                            height: 100%;
+                            text: Strings.delete-confirm-button;
+                            danger: true;
+                            focused: action-focus.has-focus;
+                            clicked => { root.confirmed(); }
+                        }
                     }
                 }
             }

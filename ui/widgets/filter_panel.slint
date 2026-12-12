@@ -2,6 +2,8 @@
 
 import { ChannelMode } from "../sidebar/pages/image_ops_page.slint";
 import { SquareCheck } from "square_check.slint";
+import { RadioOption } from "radio_option.slint";
+import { Palette } from "../theme.slint";
 import { FloatingPanel, SliderRow, SegmentButton, Fmt } from "floating_panel.slint";
 
 export struct FilterParams {
@@ -26,6 +28,9 @@ export struct FilterParams {
     lum-center: float,
     lum-width: float,
     lum-hide-outside: bool,
+    color-channel: int,
+    color-blind-type: int,
+    notan-levels: int,
 }
 
 export component FilterPanel inherits Rectangle {
@@ -38,6 +43,9 @@ export component FilterPanel inherits Rectangle {
     callback reset-clicked();
 
     FloatingPanel {
+        panel-width: root.mode == ChannelMode.color-blindness ? 190px : 150px;
+        show-reset: root.mode != ChannelMode.color-channels && root.mode != ChannelMode.color-blindness
+            && root.mode != ChannelMode.notan;
         width: parent.width;
         height: parent.height;
         pos-fx <=> root.pos-fx;
@@ -105,6 +113,59 @@ export component FilterPanel inherits Rectangle {
             step: 1;
             value: root.params.adaptive-offset;
             changed(v) => { root.params.adaptive-offset = v; root.params-changed(); }
+            released => { root.committed(); }
+        }
+
+        if root.mode == ChannelMode.color-channels: VerticalLayout {
+            RadioOption {
+                label: @tr("Red");
+                tint: Palette.chan-r;
+                active: root.params.color-channel == 0;
+                clicked => { root.params.color-channel = 0; root.params-changed(); root.committed(); }
+            }
+            RadioOption {
+                label: @tr("Green");
+                tint: Palette.chan-g;
+                active: root.params.color-channel == 1;
+                clicked => { root.params.color-channel = 1; root.params-changed(); root.committed(); }
+            }
+            RadioOption {
+                label: @tr("Blue");
+                tint: Palette.chan-b;
+                active: root.params.color-channel == 2;
+                clicked => { root.params.color-channel = 2; root.params-changed(); root.committed(); }
+            }
+        }
+
+        if root.mode == ChannelMode.color-blindness: VerticalLayout {
+            RadioOption {
+                label: @tr("Deutan (red-green)");
+                tint: Palette.chan-sathue;
+                active: root.params.color-blind-type == 0;
+                clicked => { root.params.color-blind-type = 0; root.params-changed(); root.committed(); }
+            }
+            RadioOption {
+                label: @tr("Protan (red-green)");
+                tint: Palette.chan-sathue;
+                active: root.params.color-blind-type == 1;
+                clicked => { root.params.color-blind-type = 1; root.params-changed(); root.committed(); }
+            }
+            RadioOption {
+                label: @tr("Tritan (blue-yellow)");
+                tint: Palette.chan-sathue;
+                active: root.params.color-blind-type == 2;
+                clicked => { root.params.color-blind-type = 2; root.params-changed(); root.committed(); }
+            }
+        }
+
+        if root.mode == ChannelMode.notan: SliderRow {
+            label: @tr("Levels");
+            value-text: root.params.notan-levels;
+            minimum: 2;
+            maximum: 8;
+            step: 1;
+            value: root.params.notan-levels;
+            changed(v) => { root.params.notan-levels = round(v); root.params-changed(); }
             released => { root.committed(); }
         }
 

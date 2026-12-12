@@ -212,6 +212,7 @@ add_executable(bowsers_image_viewer
     src/platform/windows_console.cpp
     src/platform/windows_argv.cpp
     src/platform/windows_folder_sort.cpp
+    src/platform/trash.cpp
     src/ui/sidebar/metadata.cpp
     src/image/image_document.cpp
     src/image/decode.cpp
@@ -222,6 +223,7 @@ add_executable(bowsers_image_viewer
     src/image/resize.cpp
     src/image/image_formats/clip_decoder.cpp
     src/image/image_formats/kra_decoder.cpp
+    src/image/image_formats/ora_decoder.cpp
     src/image/image_formats/format_registry.cpp
     third_party/stb/stb_image_resize2.h
     src/filesystem/directory_model.cpp
@@ -275,7 +277,7 @@ if(WIN32)
     # per-folder sort with. advapi32: the registry calls both of those use;
     # normally pulled in by default anyway, but linked explicitly since we
     # now depend on it directly rather than just transitively.
-    target_link_libraries(bowsers_image_viewer PRIVATE shell32 advapi32 winhttp)
+    target_link_libraries(bowsers_image_viewer PRIVATE shell32 shlwapi advapi32 winhttp ole32 uuid)
 
     # GUI subsystem: no terminal window on launch. MinGW gets -mwindows (its CRT
     # still calls main()); MSVC needs the entry point pointed at main() explicitly.

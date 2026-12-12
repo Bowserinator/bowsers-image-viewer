@@ -28,6 +28,7 @@ struct MainLoadResult {
     std::uint64_t seq        = 0;
     std::uint64_t folder_gen = 0;
     std::size_t index        = 0;
+    std::string source_key;
     int pane_id              = 0;
     bool is_hot_reload       = false;
     std::optional<ImageDocument> doc;
@@ -43,7 +44,7 @@ struct PreloadResult {
 
 struct ThumbResult {
     std::uint64_t folder_gen = 0;
-    std::size_t index        = 0;
+    std::string source_key;
     std::optional<colors::RgbaBuffer> pixels;
 };
 
@@ -68,6 +69,7 @@ public:
         std::uint64_t folder_gen, bool want_thumb = true, int pane_id = 0, bool is_hot_reload = false);
 
     bool request_thumb(std::size_t index, const ImageSource& src, std::uint64_t folder_gen, std::int32_t priority);
+    void invalidate_thumb(const std::string& source_key);
 
     void request_preload(const ImageSource& src, std::uint64_t folder_gen, std::int64_t mtime_ticks);
     void clear_preloads();
@@ -106,6 +108,8 @@ private:
         std::int32_t priority = 0;
         std::size_t index     = 0;
         ImageSource source;
+        std::string source_key;
+        std::uint64_t source_version = 0;
         std::uint64_t folder_gen = 0;
     };
 
@@ -141,7 +145,8 @@ private:
     std::set<std::string> m_pending_preloads;
 
     std::deque<ThumbJob> m_thumb_jobs;
-    std::set<std::size_t> m_pending_thumbs;
+    std::unordered_map<std::string, std::uint64_t> m_pending_thumbs;
+    std::unordered_map<std::string, std::uint64_t> m_thumb_versions;
     std::size_t m_thumb_win_lo = 0;
     std::size_t m_thumb_win_hi = 0;
 

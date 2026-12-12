@@ -139,21 +139,26 @@ export component SegmentButton inherits Rectangle {
 export component PanelActionButton inherits Rectangle {
     in property <string> text;
     in property <bool> primary: false;
+    in property <bool> danger: false;
     in property <bool> enabled: true;
+    in property <bool> focused: false;
     callback clicked();
 
     height: 24px;
     min-width: label.preferred-width + 2 * Metrics.spacing-md;
     horizontal-stretch: 1;
     background: !root.enabled ? (root.primary ? Palette.bg-active.with-alpha(0.08) : transparent)
+        : root.danger ? Palette.danger-bg
         : root.primary ? (touch.pressed ? Palette.accent-active : touch.has-hover ? Palette.accent-hover : Palette.accent)
         : (touch.pressed ? Palette.bg-active.with-alpha(0.18) : touch.has-hover ? Palette.bg-active.with-alpha(0.10) : transparent);
-    border-width: Metrics.border-width;
-    border-color: (root.primary && root.enabled) ? Palette.accent : Palette.border-strong;
+    border-width: root.focused ? 2px : Metrics.border-width;
+    border-color: root.focused ? Palette.fg-primary
+        : root.danger && root.enabled ? Palette.danger
+        : (root.primary && root.enabled) ? Palette.accent : Palette.border-strong;
 
     label := Text {
         text: root.text;
-        color: !root.enabled ? Palette.fg-muted : (root.primary ? #ffffff : Palette.fg-primary);
+        color: !root.enabled ? Palette.fg-muted : root.danger ? Palette.danger-fg : (root.primary ? #ffffff : Palette.fg-primary);
         font-size: Metrics.font-size-sm;
         horizontal-alignment: center;
         vertical-alignment: center;

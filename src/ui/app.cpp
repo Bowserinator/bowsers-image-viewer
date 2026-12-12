@@ -51,13 +51,18 @@ constexpr float kCURVE_HIT_RADIUS             = 0.055f;
 constexpr float kCURVE_MIN_X_GAP              = 0.01f;
 constexpr float kMIN_CROP_SIZE                = 0.02f;
 
-channel::Mode to_channel_mode(ChannelMode m) {
+channel::Mode to_channel_mode(ChannelMode m, const FilterParams& p) {
     switch (m) {
         case ChannelMode::Invert: return channel::Mode::Invert;
         case ChannelMode::Histogram: return channel::Mode::RGB;
-        case ChannelMode::Red: return channel::Mode::ChannelR;
-        case ChannelMode::Green: return channel::Mode::ChannelG;
-        case ChannelMode::Blue: return channel::Mode::ChannelB;
+        case ChannelMode::ColorChannels:
+            if (p.color_channel == 1)
+                return channel::Mode::ChannelG;
+            if (p.color_channel == 2)
+                return channel::Mode::ChannelB;
+            return channel::Mode::ChannelR;
+        case ChannelMode::ColorBlindness: return channel::Mode::ColorBlindness;
+        case ChannelMode::Notan: return channel::Mode::Notan;
         case ChannelMode::Luminance: return channel::Mode::Luminance;
         case ChannelMode::Saturation: return channel::Mode::Saturation;
         case ChannelMode::SatHue: return channel::Mode::SatHue;
@@ -126,15 +131,17 @@ channel::Params to_params(const FilterParams& p) {
     out.lum_center             = std::clamp(p.lum_center, 0.0f, 255.0f);
     out.lum_width              = std::clamp(p.lum_width, 0.0f, 255.0f);
     out.lum_hide_outside       = p.lum_hide_outside;
+    out.color_blind_type       = static_cast<channel::ColorBlindType>(std::clamp(p.color_blind_type, 0, 2));
+    out.notan_levels           = std::clamp(p.notan_levels, 2, 8);
     return out;
 }
 
 std::string serialize_params(const FilterParams& p) {
-    return std::format("{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}", p.high_pass_radius, p.dog_fine,
+    return std::format("{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}", p.high_pass_radius, p.dog_fine,
         p.dog_coarse, p.sobel_smoothing, p.adaptive_block_percent, p.adaptive_offset, p.superpixel_count,
         p.superpixel_iterations, p.superpixel_compactness, p.lsb_bit, p.median_radius, p.clahe_tile, p.clahe_clip,
         p.threshold_value, p.threshold_luma ? 1 : 0, p.hue_center, p.hue_width, p.hue_hide_outside ? 1 : 0,
-        p.lum_center, p.lum_width, p.lum_hide_outside ? 1 : 0);
+        p.lum_center, p.lum_width, p.lum_hide_outside ? 1 : 0, p.color_channel, p.color_blind_type, p.notan_levels);
 }
 
 std::optional<FilterParams> parse_params(const std::string& text, FilterParams p) {
@@ -155,6 +162,12 @@ std::optional<FilterParams> parse_params(const std::string& text, FilterParams p
         p.lum_center       = lum_center;
         p.lum_width        = lum_width;
         p.lum_hide_outside = lum_hide != 0;
+    }
+    int color_channel = 0, color_blind_type = 0, notan_levels = 2;
+    if (in >> color_channel >> color_blind_type >> notan_levels) {
+        p.color_channel    = color_channel;
+        p.color_blind_type = color_blind_type;
+        p.notan_levels     = notan_levels;
     }
     return p;
 }
@@ -729,6 +742,9 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     m_window->on_request_levels_channel_changed([this](int c) { on_levels_channel_changed(c); });
     m_window->on_request_discard_confirmed([this] { on_discard_confirmed(); });
     m_window->on_request_discard_cancelled([this] { on_discard_cancelled(); });
+    m_window->on_request_delete([this] { request_delete_current(); });
+    m_window->on_request_delete_confirmed([this] { on_delete_confirmed(); });
+    m_window->on_request_delete_cancelled([this] { on_delete_cancelled(); });
     m_window->on_request_tile_toggled([this] {
         m_window->set_tile_image(!m_window->get_tile_image());
         m_window->window().request_redraw();
@@ -798,6 +814,7 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     m_window->on_request_show_tabs_changed([this](bool enabled) { set_show_tabs(enabled); });
     m_window->on_request_sync_split_view_changed([this](bool enabled) { set_sync_split_view(enabled); });
     m_window->on_request_reverse_panorama_pitch_changed([this](bool enabled) { set_reverse_panorama_pitch(enabled); });
+    m_window->on_request_confirm_before_delete_changed([this](bool enabled) { set_confirm_before_delete(enabled); });
     m_window->on_request_panorama_changed([this](PanoramaMode mode) { set_panorama_mode(mode); });
     m_window->on_request_toggle_slideshow([this] { toggle_slideshow(); });
     m_window->on_request_toggle_fullscreen([this] { toggle_fullscreen(); });
@@ -940,6 +957,7 @@ AppController::SplitPane& AppController::create_pane(std::optional<std::size_t> 
     pane.ui.id            = pane.id;
     pane.ui.tabs          = std::make_shared<slint::VectorModel<TabEntry>>();
     pane.ui.panorama_mode = PanoramaMode::Disabled;
+    pane.ui.image_loading = false;
     pane.ui.fit_mode      = true;
     pane.ui.zoom_percent  = 100.0f;
     pane.ui.checker_cell  = static_cast<float>(m_checker_cell_base);
@@ -1114,6 +1132,8 @@ void AppController::sync_focused_chrome() {
     m_window->set_flip_v(pane.flip_v);
     m_window->set_panorama_mode(pane.ui.panorama_mode);
     m_window->set_current_dirty(has_unsaved_edits(pane));
+    m_window->set_can_delete_current(pane.doc && !pane.showing_empty && !pane.current_file_deleted &&
+        std::holds_alternative<FileSource>(pane.doc->source()));
 
     if (pane.doc && !pane.showing_empty) {
         const auto [w, h] = active_dimensions(pane);
@@ -1310,6 +1330,12 @@ void AppController::apply_persisted_state() {
             m_window->set_reverse_panorama_pitch(*b);
         }
     }
+    if (auto v = m_store->get(kSTORE_KEY_CONFIRM_BEFORE_DELETE)) {
+        if (auto b = butil::str_to<bool>(*v)) {
+            m_confirm_before_delete = *b;
+            m_window->set_confirm_before_delete(*b);
+        }
+    }
     if (auto v = m_store->get(kSTORE_KEY_SHOW_HOVER_INFO)) {
         if (auto b = butil::str_to<bool>(*v))
             m_window->set_show_hover_info(*b);
@@ -1368,6 +1394,7 @@ void AppController::persist_state() {
     m_store->set(kSTORE_KEY_SHOW_TABS, bool_str(m_show_tabs));
     m_store->set(kSTORE_KEY_SYNC_SPLIT_VIEW, bool_str(m_sync_split_view));
     m_store->set(kSTORE_KEY_REVERSE_PANORAMA_PITCH, bool_str(m_reverse_panorama_pitch));
+    m_store->set(kSTORE_KEY_CONFIRM_BEFORE_DELETE, bool_str(m_confirm_before_delete));
     m_store->set(kSTORE_KEY_SHOW_HOVER_INFO, bool_str(m_window->get_show_hover_info()));
     m_store->set(kSTORE_KEY_MARK_CURRENT_COLOR, bool_str(m_window->get_mark_current_color()));
     m_store->set(kSTORE_KEY_VIDEO_VOLUME, std::to_string(m_video->volume()));
@@ -1586,6 +1613,7 @@ void AppController::clear_viewport_image(SplitPane& pane) {
 
     if (pane.id == m_focused_pane_id) {
         m_window->set_current_dirty(false);
+        m_window->set_can_delete_current(false);
         m_window->set_image_width(0);
         m_window->set_image_height(0);
         m_window->set_current_file_size(slint::SharedString());
@@ -1645,6 +1673,52 @@ void AppController::invalidate_sibling_caches(SplitPane& pane, bool clear_loader
         m_pending_thumb_center.reset();
         if (pane.dir)
             m_thumb_cache.resize(pane.dir->siblings().size());
+    }
+}
+
+void AppController::update_thumb_cache_after_directory_change(SplitPane& pane,
+    const std::vector<std::string>& previous_sibling_keys, const std::string& changed_key) {
+    m_preload_cache.invalidate(changed_key);
+
+    if (pane.id != m_focused_pane_id || !pane.dir)
+        return;
+
+    m_loader.invalidate_thumb(changed_key);
+
+    std::unordered_map<std::string, slint::Image> cached_images;
+    for (std::size_t i = 0; i < previous_sibling_keys.size() && i < m_thumb_cache.size(); ++i) {
+        if (!previous_sibling_keys[i].empty() && previous_sibling_keys[i] != changed_key && m_thumb_cache[i])
+            cached_images.emplace(previous_sibling_keys[i], *m_thumb_cache[i]);
+    }
+
+    std::vector<std::string> lru_keys;
+    lru_keys.reserve(m_thumb_lru.size());
+    for (const auto sibling : m_thumb_lru) {
+        if (sibling < previous_sibling_keys.size())
+            lru_keys.push_back(previous_sibling_keys[sibling]);
+    }
+
+    m_thumb_cache.assign(pane.dir->siblings().size(), std::nullopt);
+    std::unordered_map<std::string, std::size_t> new_indices;
+    for (std::size_t i = 0; i < pane.dir->siblings().size(); ++i) {
+        const auto key = source_key(pane.dir->siblings()[i]);
+        new_indices.emplace(key, i);
+        if (key == changed_key)
+            continue;
+        if (const auto it = cached_images.find(key); it != cached_images.end())
+            m_thumb_cache[i] = it->second;
+    }
+
+    m_thumb_lru.clear();
+    m_thumb_lru_pos.clear();
+    for (const auto& key : lru_keys) {
+        if (key == changed_key)
+            continue;
+        const auto index = new_indices.find(key);
+        if (index == new_indices.end() || !m_thumb_cache[index->second])
+            continue;
+        const auto pos = m_thumb_lru.insert(m_thumb_lru.end(), index->second);
+        m_thumb_lru_pos[index->second] = pos;
     }
 }
 
@@ -1720,12 +1794,20 @@ void AppController::apply_visible_filter(SplitPane& pane, bool force_reload) {
         refresh_thumbstrip(true, std::nullopt);
 }
 
-void AppController::refresh_directory_listing(SplitPane& pane) {
+void AppController::refresh_directory_listing(
+    SplitPane& pane, const std::optional<std::filesystem::path>& changed_path) {
     if (!pane.dir)
         return;
     auto dir = DirectoryModel::open(pane.dir->root(), m_sort_mode, m_sort_descending, !m_only_images, m_load_art_files);
     if (!dir)
         return;
+
+    std::vector<std::string> previous_sibling_keys;
+    if (changed_path) {
+        previous_sibling_keys.reserve(pane.dir->siblings().size());
+        for (const auto& sibling : pane.dir->siblings())
+            previous_sibling_keys.push_back(source_key(sibling));
+    }
 
     const auto prev_key   = current_source_key(pane);
     const auto prev_index = pane.dir->current_index();
@@ -1733,14 +1815,33 @@ void AppController::refresh_directory_listing(SplitPane& pane) {
     if (!pane.dir->siblings().empty())
         previous_source = pane.dir->current();
 
+    const auto changed_key = changed_path ? source_key(FileSource{*changed_path}) : std::string();
     const auto& sibs              = dir->siblings();
     const auto new_sibling_count  = sibs.size();
+    const bool changed_in_old = changed_path && std::ranges::find(previous_sibling_keys, changed_key) !=
+        previous_sibling_keys.end();
+    const bool changed_in_new = changed_path && std::ranges::any_of(sibs, [&](const ImageSource& sibling) {
+        return source_key(sibling) == changed_key;
+    });
+    if (changed_path && !changed_in_old && !changed_in_new)
+        return;
+
     auto it = std::ranges::find_if(sibs, [&](const ImageSource& s) { return source_key(s) == prev_key; });
-    const bool kept = it != sibs.end();
+    bool kept = it != sibs.end();
     if (kept)
         dir->jump_to(static_cast<std::size_t>(it - sibs.begin()));
     else if (!sibs.empty())
         dir->jump_to(std::min(prev_index, sibs.size() - 1));
+
+    const bool restored_current = changed_path && pane.current_file_deleted && pane.doc && changed_in_new &&
+        source_key(pane.doc->source()) == changed_key;
+    if (restored_current) {
+        const auto restored = std::ranges::find_if(sibs, [&](const ImageSource& sibling) {
+            return source_key(sibling) == changed_key;
+        });
+        dir->jump_to(static_cast<std::size_t>(restored - sibs.begin()));
+        kept = true;
+    }
 
     if (pane.current_file_deleted)
         pane.deleted_file_position = dir->current_index() + (pane.deleted_file_has_successor ? 0 : 1);
@@ -1752,11 +1853,22 @@ void AppController::refresh_directory_listing(SplitPane& pane) {
         source_key(pane.doc->source()) == prev_key;
 
     pane.dir = std::move(dir);
-    invalidate_sibling_caches(pane);
+    if (changed_path)
+        update_thumb_cache_after_directory_change(pane, previous_sibling_keys, changed_key);
+    else
+        invalidate_sibling_caches(pane);
+
+    if (restored_current) {
+        pane.current_file_deleted       = false;
+        pane.deleted_file_has_successor = false;
+        pane.deleted_file_position      = 0;
+    }
     if (deleted) {
         pane.current_file_deleted       = true;
         pane.deleted_file_position      = prev_index;
         pane.deleted_file_has_successor = prev_index < new_sibling_count;
+        if (pane.id == m_focused_pane_id)
+            m_window->set_can_delete_current(false);
         std::string name                = display_name(*previous_source);
         if (name.size() > 48) {
             name.resize(45);
@@ -1770,6 +1882,8 @@ void AppController::refresh_directory_listing(SplitPane& pane) {
     }
 
     apply_visible_filter(pane, !kept);
+    if (restored_current && pane.id == m_focused_pane_id)
+        sync_focused_chrome();
     start_recursive_scan_if_enabled(pane);
 }
 
@@ -2577,7 +2691,7 @@ void AppController::apply_pane_filter(SplitPane& pane, bool sync_controls) {
     pane.ui.channel_mode    = state.mode;
     pane.ui.heatmap_enabled = state.heatmap;
 
-    m_gpu->set_effect(pane.id, to_channel_mode(state.mode), state.heatmap, to_params(state.params));
+    m_gpu->set_effect(pane.id, to_channel_mode(state.mode, state.params), state.heatmap, to_params(state.params));
     if (m_gpu->usable())
         m_gpu->set_scope(pane.id, scope);
     update_pane_scopes(pane);
@@ -2604,7 +2718,7 @@ void AppController::request_copy_current() {
     CopyFingerprint fp;
     fp.source_key = source_key(pane.doc->source());
     fp.doc_gen    = pane.doc_gen;
-    fp.mode       = to_channel_mode(state.mode);
+    fp.mode       = to_channel_mode(state.mode, state.params);
     fp.heatmap    = state.heatmap;
     fp.params     = to_params(state.params);
     fp.rotation   = pane.rotation;
@@ -3350,7 +3464,13 @@ void AppController::handle_undo() {
         }
         return;
     }
-    undo_last_rating();
+
+    const auto rating_order = m_rating_history.empty() ? 0 : m_rating_history.back().order;
+    const auto delete_order = m_trash_history.empty() ? 0 : m_trash_history.back().order;
+    if (delete_order > rating_order)
+        undo_last_delete();
+    else
+        undo_last_rating();
 }
 
 void AppController::handle_redo() {
@@ -3485,6 +3605,10 @@ void AppController::toggle_fullscreen() {
 }
 
 void AppController::handle_escape() {
+    if (m_window->get_delete_confirm_open()) {
+        on_delete_cancelled();
+        return;
+    }
     if (m_window->get_discard_confirm_open()) {
         on_discard_cancelled();
         return;
@@ -3633,6 +3757,16 @@ void AppController::drain_loader_results() {
             pane->reload_pending = true;  // finished for a listing that has since been replaced
             continue;
         }
+        if (!res.source_key.empty() && pane->dir) {
+            const auto it = std::ranges::find_if(pane->dir->siblings(), [&](const ImageSource& source) {
+                return source_key(source) == res.source_key;
+            });
+            if (it == pane->dir->siblings().end()) {
+                pane->reload_pending = true;
+                continue;
+            }
+            res.index = static_cast<std::size_t>(it - pane->dir->siblings().begin());
+        }
         pane->ui.image_loading = false;
         push_pane_ui(*pane);
         apply_main_document(*pane, std::move(res));
@@ -3656,11 +3790,15 @@ void AppController::drain_loader_results() {
     for (auto& res : m_loader.take_thumb_results()) {
         if (res.folder_gen != focused.folder_gen || !focused.dir)
             continue;
-        if (res.index >= focused.dir->siblings().size())
+        const auto it = std::ranges::find_if(focused.dir->siblings(), [&](const ImageSource& source) {
+            return source_key(source) == res.source_key;
+        });
+        if (it == focused.dir->siblings().end())
             continue;
         if (!thumbstrip_active())
             continue;
-        insert_thumb(res.index, res.pixels ? to_slint_image(std::move(*res.pixels)) : slint::Image());
+        const auto index = static_cast<std::size_t>(it - focused.dir->siblings().begin());
+        insert_thumb(index, res.pixels ? to_slint_image(std::move(*res.pixels)) : slint::Image());
     }
     for (auto& res : m_loader.take_meta_results()) {
         if (res.seq == m_meta_seq && res.pane_id == m_focused_pane_id && focused.doc && !focused.showing_empty) {
@@ -3855,6 +3993,8 @@ void AppController::present_document(SplitPane& pane, bool preserve_view) {
 
     if (pane.id == m_focused_pane_id) {
         m_window->set_current_filename(slint::SharedString(display_name(pane.doc->source())));
+        m_window->set_can_delete_current(!pane.current_file_deleted &&
+            std::holds_alternative<FileSource>(pane.doc->source()));
         m_window->set_image_width(w);
         m_window->set_image_height(h);
         m_window->set_panorama_mode(pane.ui.panorama_mode);
@@ -3937,7 +4077,7 @@ void AppController::rate_current(int stars) {
     if (m_rating_history.size() >= kMaxHistory)
         m_rating_history.erase(m_rating_history.begin());
     const int id = m_next_rating_id++;
-    m_rating_history.push_back(RatingChange{id, file->path, *before});
+    m_rating_history.push_back(RatingChange{id, m_next_undo_order++, file->path, *before});
     refresh_metadata();
 
     constexpr int kRatingToastMs = 2500;
@@ -3966,6 +4106,120 @@ void AppController::undo_rating_change(int id) {
 void AppController::undo_last_rating() {
     if (!m_rating_history.empty())
         undo_rating_change(m_rating_history.back().id);
+}
+
+void AppController::undo_last_delete() {
+    if (!m_trash_history.empty())
+        undo_delete(m_trash_history.back().id);
+}
+
+void AppController::request_delete_current() {
+    auto& pane = focused_pane();
+    if (pane.showing_empty || !pane.doc || pane.current_file_deleted)
+        return;
+    const auto* file = std::get_if<FileSource>(&pane.doc->source());
+    if (!file) {
+        m_toasts->show(to_std(m_window->global<Strings>().get_delete_unsupported()), ToastKind::Error);
+        return;
+    }
+
+    const int pid          = pane.id;
+    const auto path        = file->path;
+    const std::string name = display_name(pane.doc->source());
+    auto perform           = [this, pid, path, name] { delete_file_now(pid, path, name); };
+    if (m_confirm_before_delete) {
+        m_pending_delete_action = std::move(perform);
+        m_window->set_delete_confirm_open(true);
+    } else {
+        perform();
+    }
+}
+
+void AppController::delete_file_now(int pane_id, const std::filesystem::path& path, const std::string& name) {
+    std::string error;
+    auto trashed = platform::trash_file(path, &error);
+    if (!trashed) {
+        butil::log.error("Failed to delete '{}': {}", path.string(), error);
+        m_toasts->show(to_std(m_window->global<Strings>().get_delete_failed()), ToastKind::Error);
+        return;
+    }
+
+    constexpr std::size_t kMaxHistory = 100;
+    if (m_trash_history.size() >= kMaxHistory)
+        m_trash_history.erase(m_trash_history.begin());
+    const int id = m_next_trash_id++;
+    m_trash_history.push_back(TrashChange{id, m_next_undo_order++, std::move(*trashed)});
+
+    auto* pane = find_pane(pane_id);
+    if (pane && pane->doc) {
+        const auto* current = std::get_if<FileSource>(&pane->doc->source());
+        if (current && current->path == path) {
+            clear_pane_edits(*pane);
+            pane->current_file_deleted       = false;
+            pane->deleted_file_has_successor = false;
+            pane->deleted_file_position      = 0;
+            if (pane->dir) {
+                std::vector<std::string> previous_sibling_keys;
+                if (pane->id == m_focused_pane_id) {
+                    previous_sibling_keys.reserve(pane->dir->siblings().size());
+                    for (const auto& sibling : pane->dir->siblings())
+                        previous_sibling_keys.push_back(source_key(sibling));
+                }
+                pane->dir->remove_current_sibling();
+                update_thumb_cache_after_directory_change(
+                    *pane, previous_sibling_keys, source_key(FileSource{path}));
+                apply_visible_filter(*pane, true);
+            } else {
+                show_empty_state(*pane);
+            }
+            if (pane->id == m_focused_pane_id) {
+                refresh_thumbstrip(true, std::nullopt);
+                sync_focused_chrome();
+            }
+        }
+    }
+
+    constexpr int kDeleteToastMs = 6000;
+    const auto& strings          = m_window->global<Strings>();
+    m_toasts->show(to_std(strings.invoke_file_recycled(slint::SharedString(name))), ToastKind::Success, 0,
+        to_std(strings.get_undo()), [this, id] { undo_delete(id); }, kDeleteToastMs);
+}
+
+void AppController::undo_delete(int id) {
+    auto it = std::ranges::find(m_trash_history, id, &TrashChange::id);
+    if (it == m_trash_history.end())
+        return;
+    auto change = std::move(*it);
+    m_trash_history.erase(it);
+
+    std::string error;
+    if (!platform::restore_trashed_file(change.file, &error)) {
+        butil::log.error("Failed to restore '{}': {}", change.file.original_path.string(), error);
+        m_toasts->show(to_std(m_window->global<Strings>().get_file_restore_failed()), ToastKind::Error);
+        return;
+    }
+
+    for (auto& pane : m_panes)
+        refresh_directory_listing(pane, change.file.original_path);
+    m_toasts->show(to_std(m_window->global<Strings>().get_file_restored()), ToastKind::Info);
+}
+
+void AppController::on_delete_confirmed() {
+    m_window->set_delete_confirm_open(false);
+    auto action = std::move(m_pending_delete_action);
+    m_pending_delete_action = {};
+    if (action)
+        action();
+}
+
+void AppController::on_delete_cancelled() {
+    m_window->set_delete_confirm_open(false);
+    m_pending_delete_action = {};
+}
+
+void AppController::set_confirm_before_delete(bool enabled) {
+    m_confirm_before_delete = enabled;
+    persist_state();
 }
 
 void AppController::clear_location_map() {

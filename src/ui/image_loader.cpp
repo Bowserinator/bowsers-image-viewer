@@ -88,6 +88,10 @@ std::uint64_t ImageLoader::request_main(std::size_t index, const ImageSource& sr
 
 bool ImageLoader::request_thumb(
     std::size_t index, const ImageSource& src, std::uint64_t folder_gen, std::int32_t priority) {
+    const auto key = source_key(src);
+    if (key.empty())
+        return false;
+
     std::lock_guard lk(m_mutex);
     if (index < m_thumb_win_lo || index >= m_thumb_win_hi)
         return false;
@@ -97,9 +101,11 @@ bool ImageLoader::request_thumb(
         for (std::size_t i = 0; i < n; ++i)
             m_thumb_workers.emplace_back([this](std::stop_token st) { thumb_loop(st); });
     }
-    if (m_pending_thumbs.count(index)) {
+    const auto version_it = m_thumb_versions.find(key);
+    const auto version = version_it == m_thumb_versions.end() ? 0 : version_it->second;
+    if (m_pending_thumbs.contains(key)) {
         for (auto& job : m_thumb_jobs) {
-            if (job.index == index) {
+            if (job.source_key == key && job.source_version == version) {
                 if (priority > job.priority)
                     job.priority = priority;
                 break;
@@ -107,10 +113,21 @@ bool ImageLoader::request_thumb(
         }
         return false;
     }
-    m_pending_thumbs.insert(index);
-    m_thumb_jobs.push_back(ThumbJob{priority, index, src, folder_gen});
+    m_pending_thumbs[key] = version;
+    m_thumb_jobs.push_back(ThumbJob{priority, index, src, key, version, folder_gen});
     m_thumb_cv.notify_one();
     return true;
+}
+
+void ImageLoader::invalidate_thumb(const std::string& key) {
+    if (key.empty())
+        return;
+
+    std::lock_guard lk(m_mutex);
+    ++m_thumb_versions[key];
+    std::erase_if(m_thumb_jobs, [&](const ThumbJob& job) { return job.source_key == key; });
+    m_pending_thumbs.erase(key);
+    std::erase_if(m_thumb_done, [&](const ThumbResult& result) { return result.source_key == key; });
 }
 
 void ImageLoader::request_preload(const ImageSource& src, std::uint64_t folder_gen, std::int64_t mtime_ticks) {
@@ -153,7 +170,9 @@ void ImageLoader::set_thumb_window(std::size_t first, std::size_t last) {
     std::erase_if(m_thumb_jobs, [&](const ThumbJob& j) {
         if (j.index >= first && j.index < last)
             return false;
-        m_pending_thumbs.erase(j.index);
+        if (const auto it = m_pending_thumbs.find(j.source_key);
+            it != m_pending_thumbs.end() && it->second == j.source_version)
+            m_pending_thumbs.erase(it);
         return true;
     });
 }
@@ -235,6 +254,7 @@ void ImageLoader::main_loop(std::stop_token stop) {
             out->seq           = req->seq;
             out->folder_gen    = req->folder_gen;
             out->index         = req->index;
+            out->source_key    = source_key(req->source);
             out->pane_id       = req->pane_id;
             out->is_hot_reload = req->is_hot_reload;
             try {
@@ -320,7 +340,7 @@ void ImageLoader::thumb_loop(std::stop_token stop) {
         }
         ThumbResult out;
         out.folder_gen = job->folder_gen;
-        out.index      = job->index;
+        out.source_key = job->source_key;
         try {
             out.pixels = decode_thumbnail(job->source, kDEFAULT_THUMBNAIL_MAX_DIM);
         } catch (const std::exception& e) {
@@ -328,12 +348,21 @@ void ImageLoader::thumb_loop(std::stop_token stop) {
         }
         if (!out.pixels)
             out.pixels = channel::make_black_thumbnail();
+        bool deliver = false;
         {
             std::lock_guard lk(m_mutex);
-            m_pending_thumbs.erase(job->index);
-            m_thumb_done.push_back(std::move(out));
+            if (const auto it = m_pending_thumbs.find(job->source_key);
+                it != m_pending_thumbs.end() && it->second == job->source_version)
+                m_pending_thumbs.erase(it);
+            const auto version = m_thumb_versions.find(job->source_key);
+            const auto current_version = version == m_thumb_versions.end() ? 0 : version->second;
+            if (current_version == job->source_version) {
+                m_thumb_done.push_back(std::move(out));
+                deliver = true;
+            }
         }
-        notify_ready();
+        if (deliver)
+            notify_ready();
     }
 }
 

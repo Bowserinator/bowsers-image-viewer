@@ -31,7 +31,7 @@ import { VideoControls } from "widgets/video_controls.slint";
 import { ToastHost, ToastEntry } from "widgets/toast.slint";
 import { TooltipLayer } from "widgets/tooltip_layer.slint";
 import { AdvancedSettingsModal } from "widgets/advanced_settings_modal.slint";
-import { ConfirmDiscardModal } from "widgets/confirm_modal.slint";
+import { ConfirmDiscardModal, ConfirmDeleteModal } from "widgets/confirm_modal.slint";
 
 export {
     ThumbEntry,
@@ -78,6 +78,7 @@ export component AppWindow inherits Window {
     in property <bool> can-split: true;
     in property <string> current-filename: "";
     in property <bool> current-dirty: false;
+    in property <bool> can-delete-current: false;
     in property <int> image-width: 0;
     in property <int> image-height: 0;
     in property <string> current-file-size: "";
@@ -124,7 +125,9 @@ export component AppWindow inherits Window {
     in-out property <bool> show-tabs: true;
     in-out property <bool> sync-split-view: false;
     in-out property <bool> reverse-panorama-pitch: true;
+    in-out property <bool> confirm-before-delete: true;
     in-out property <bool> advanced-settings-open: false;
+    in-out property <bool> delete-confirm-open: false;
     in-out property <PanoramaMode> panorama-mode: PanoramaMode.disabled;
     in property <bool> panorama-enabled: false;
     in property <bool> is-fullscreen: false;
@@ -166,6 +169,9 @@ export component AppWindow inherits Window {
         lum-center: 128,
         lum-width: 64,
         lum-hide-outside: false,
+        color-channel: 0,
+        color-blind-type: 0,
+        notan-levels: 2,
     };
     in-out property <float> filter-panel-fx: 0;
     in-out property <float> filter-panel-fy: 0;
@@ -331,6 +337,9 @@ export component AppWindow inherits Window {
     callback request-levels-channel-changed(int);
     callback request-discard-confirmed();
     callback request-discard-cancelled();
+    callback request-delete();
+    callback request-delete-confirmed();
+    callback request-delete-cancelled();
     callback request-rate(int);
     callback request-undo();
     callback request-redo();
@@ -344,6 +353,7 @@ export component AppWindow inherits Window {
     callback request-show-tabs-changed(bool);
     callback request-sync-split-view-changed(bool);
     callback request-reverse-panorama-pitch-changed(bool);
+    callback request-confirm-before-delete-changed(bool);
     callback request-panorama-changed(PanoramaMode);
     callback request-metadata-link-clicked(string);
     callback request-open-map-attribution();
@@ -358,6 +368,10 @@ export component AppWindow inherits Window {
     changed width => { toolbar.close-settings(); }
     changed height => { toolbar.close-settings(); }
 
+    changed delete-confirm-open => { if (!root.delete-confirm-open) { key-scope.focus(); } }
+    changed discard-confirm-open => { if (!root.discard-confirm-open) { key-scope.focus(); } }
+    changed advanced-settings-open => { if (!root.advanced-settings-open) { key-scope.focus(); } }
+
     forward-focus: key-scope;
 
     key-scope := FocusScope {
@@ -366,7 +380,8 @@ export component AppWindow inherits Window {
                 root.shift-held = true;
             }
             if (event.text == Key.Escape) { root.request-escape(); return accept; }
-            if (root.discard-confirm-open || root.advanced-settings-open) { return accept; }
+            if (root.discard-confirm-open || root.advanced-settings-open || root.delete-confirm-open) { return accept; }
+            if (event.text == Key.Delete) { root.request-delete(); return accept; }
             if (event.text == Key.Return && root.active-edit-tool == EditTool.crop && root.edit-can-apply) {
                 root.request-edit-apply();
                 return accept;
@@ -488,6 +503,7 @@ export component AppWindow inherits Window {
                 height: root.slideshow-active ? 0px : Metrics.toolbar-height;
                 current-filename: root.current-filename;
                 has-image: root.image-width > 0 && root.image-height > 0;
+                can-delete: root.can-delete-current;
                 video-active: root.video-active;
                 active-edit-tool: root.active-edit-tool;
                 is-favorited: root.is-favorited;
@@ -513,6 +529,7 @@ export component AppWindow inherits Window {
                 copy-clicked => { root.request-copy(); }
                 favorite-clicked => { root.request-favorite(); }
                 print-clicked => { root.request-print(); }
+                delete-clicked => { root.request-delete(); }
                 open-folder-clicked => { root.request-open-folder(); }
                 open-data-dir-clicked => { root.request-open-data-dir(); }
                 more-settings-clicked => { root.advanced-settings-open = true; }
@@ -645,7 +662,9 @@ export component AppWindow inherits Window {
                         || root.channel-mode == ChannelMode.superpixels || root.channel-mode == ChannelMode.lsb
                         || root.channel-mode == ChannelMode.median || root.channel-mode == ChannelMode.clahe
                         || root.channel-mode == ChannelMode.threshold || root.channel-mode == ChannelMode.hue-sweep
-                        || root.channel-mode == ChannelMode.lum-sweep;
+                        || root.channel-mode == ChannelMode.lum-sweep
+                        || root.channel-mode == ChannelMode.color-channels || root.channel-mode == ChannelMode.color-blindness
+                        || root.channel-mode == ChannelMode.notan;
                     mode: root.channel-mode;
                     params <=> root.filter-params;
                     pos-fx <=> root.filter-panel-fx;
@@ -830,6 +849,7 @@ export component AppWindow inherits Window {
         only-images: root.only-images;
         load-art-files: root.load-art-files;
         find-recursive: root.find-files-recursively;
+        confirm-before-delete: root.confirm-before-delete;
         reverse-panorama-pitch: root.reverse-panorama-pitch;
         only-images-toggled(c) => {
             root.only-images = c;
@@ -842,6 +862,10 @@ export component AppWindow inherits Window {
         find-recursive-toggled(c) => {
             root.find-files-recursively = c;
             root.request-find-files-recursively-changed(c);
+        }
+        confirm-before-delete-toggled(c) => {
+            root.confirm-before-delete = c;
+            root.request-confirm-before-delete-changed(c);
         }
         reverse-panorama-pitch-toggled(c) => {
             root.reverse-panorama-pitch = c;
@@ -857,6 +881,16 @@ export component AppWindow inherits Window {
         height: root.height;
         confirmed => { root.request-discard-confirmed(); }
         cancelled => { root.request-discard-cancelled(); }
+    }
+
+    if root.delete-confirm-open: ConfirmDeleteModal {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        file-name: root.current-filename;
+        confirmed => { root.request-delete-confirmed(); }
+        cancelled => { root.request-delete-cancelled(); }
     }
 
     ToastHost {

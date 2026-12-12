@@ -26,7 +26,7 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - Hot reloading
 - Recursive search
 - Shuffle asnd slideshow
-- Can read Clip Studio Paint (csp) and Krita (kra) files
+- Can read Clip Studio Paint (csp), Krita (kra) and OpenRaster (ora) files
 - Non-destructive image editing (crop, brightness/contrast, HSV, curves, levels, color balance, vibrance) with undo/redo and Save As format conversion
 
 ## Features (For Nerds)
@@ -73,6 +73,7 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - `Ctrl+Shift+F` — flip vertical
 - `Space` — play/pause video
 - `,` / `.` — previous / next video frame
+- `Delete` — delete file (with confirmation by default, sends to trash/recycle bin)
 
 **Tabs:**
 

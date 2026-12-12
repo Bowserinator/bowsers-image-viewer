@@ -26,6 +26,7 @@
 #include "image/rating.hpp"
 #include "image/view_transform.hpp"
 #include "net/tile_cache.hpp"
+#include "platform/trash.hpp"
 #include "processing/channel_mode.hpp"
 #include "processing/edit_stack.hpp"
 #include "processing/histogram.hpp"
@@ -70,8 +71,15 @@ private:
 
     struct RatingChange {
         int id = 0;
+        std::uint64_t order = 0;
         std::filesystem::path path;
         rating::RatingSnapshot before;
+    };
+
+    struct TrashChange {
+        int id = 0;
+        std::uint64_t order = 0;
+        platform::TrashedFile file;
     };
 
     struct SplitPane {
@@ -300,10 +308,20 @@ private:
     void rate_current(int stars);
     void undo_rating_change(int id);
     void undo_last_rating();
+    void undo_last_delete();
+    void request_delete_current();
+    void delete_file_now(int pane_id, const std::filesystem::path& path, const std::string& name);
+    void on_delete_confirmed();
+    void on_delete_cancelled();
+    void undo_delete(int id);
+    void set_confirm_before_delete(bool enabled);
     void set_filter_favorites(bool enabled);
     void rebuild_visible(SplitPane& pane);
     void apply_visible_filter(SplitPane& pane, bool force_reload = false);
-    void refresh_directory_listing(SplitPane& pane);
+    void refresh_directory_listing(
+        SplitPane& pane, const std::optional<std::filesystem::path>& changed_path = std::nullopt);
+    void update_thumb_cache_after_directory_change(SplitPane& pane,
+        const std::vector<std::string>& previous_sibling_keys, const std::string& changed_key);
     void invalidate_sibling_caches(SplitPane& pane, bool clear_loader_main = true);
     void show_empty_state(SplitPane& pane, std::string_view message = {});
     void clear_viewport_image(SplitPane& pane);
@@ -383,6 +401,9 @@ private:
     std::unique_ptr<ToastQueue> m_toasts;
     std::vector<RatingChange> m_rating_history;
     int m_next_rating_id = 1;
+    std::vector<TrashChange> m_trash_history;
+    int m_next_trash_id = 1;
+    std::uint64_t m_next_undo_order = 1;
 
     std::unique_ptr<Store> m_store;
     std::filesystem::path m_last_open_directory;
@@ -397,6 +418,7 @@ private:
     bool m_sync_split_view        = false;
     bool m_reverse_panorama_pitch = true;
     bool m_filter_favorites       = false;
+    bool m_confirm_before_delete  = true;
 
     bool m_edits_on_cpu = false;
 
@@ -408,6 +430,7 @@ private:
     int m_active_curve_pt = -1;
     std::shared_ptr<const colors::RgbaBuffer> m_edit_base_pixels;
     std::function<void()> m_pending_discard_action;
+    std::function<void()> m_pending_delete_action;
 
     // Slideshow animation state.
     bool m_slideshow_active           = false;

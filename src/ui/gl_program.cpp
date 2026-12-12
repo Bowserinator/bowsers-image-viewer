@@ -60,7 +60,7 @@ bool compile_program(Api& gl, const std::string& vs, const std::string& fs,
     for (const char* name : uniform_names) {
         const GLint location = gl.GetUniformLocation(program, name);
         if (location < 0)
-            butil::log.warn("GPU shader uniform {} not found (unused or optimized out)", name);
+            butil::log.debug("GPU shader uniform {} not active", name);
         out.uniforms.emplace_back(name, location);
     }
     attrib = gl.GetAttribLocation(program, "a_pos");

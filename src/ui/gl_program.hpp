@@ -38,8 +38,30 @@ struct Program {
     }
 };
 
+// Uniform setters that do nothing when the uniform is absent from the program.
+inline void set_int(Api& gl, const Program& p, std::string_view name, GLint v) {
+    if (const GLint loc = p.at(name); loc >= 0)
+        gl.Uniform1i(loc, v);
+}
+
+inline void set_float(Api& gl, const Program& p, std::string_view name, GLfloat v) {
+    if (const GLint loc = p.at(name); loc >= 0)
+        gl.Uniform1f(loc, v);
+}
+
+inline void set_vec2(Api& gl, const Program& p, std::string_view name, GLfloat x, GLfloat y) {
+    if (const GLint loc = p.at(name); loc >= 0)
+        gl.Uniform2f(loc, x, y);
+}
+
+inline void set_vec4(Api& gl, const Program& p, std::string_view name, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
+    if (const GLint loc = p.at(name); loc >= 0)
+        gl.Uniform4f(loc, x, y, z, w);
+}
+
 // Builds and links a program, looking up the listed uniforms and the `a_pos`
-// attribute. Logs and returns false on any failure.
+// attribute. Uniforms the compiler dropped keep a location of -1. Logs and
+// returns false on any failure.
 [[nodiscard]] bool compile_program(Api& gl, const std::string& vertex, const std::string& fragment,
     const std::vector<const char*>& uniform_names, Program& out, GLint& attrib);
 

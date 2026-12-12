@@ -63,6 +63,7 @@ export component Toolbar inherits Rectangle {
 
     in property <string> current-filename: "";
     in property <bool> has-image: false;
+    in property <bool> can-delete: false;
     in property <bool> video-active: false;
     in property <EditTool> active-edit-tool: EditTool.none;
     in property <bool> is-favorited: false;
@@ -86,6 +87,7 @@ export component Toolbar inherits Rectangle {
     in property <string> favorite-tooltip: root.is-favorited ? @tr("Remove from favorites") : @tr("Add to favorites");
     in property <string> copy-tooltip: @tr("Copy image to clipboard");
     in property <string> print-tooltip: @tr("Print image");
+    in property <string> delete-tooltip: @tr("Delete file (Delete)");
     in property <string> open-folder-tooltip: @tr("Open containing folder");
     in property <string> settings-tooltip: @tr("Settings");
     in property <string> bg-color-tooltip: root.bg-color-mode == BgColorMode.black ? @tr("Background: black")
@@ -103,6 +105,7 @@ export component Toolbar inherits Rectangle {
     callback copy-clicked();
     callback favorite-clicked();
     callback print-clicked();
+    callback delete-clicked();
     callback open-folder-clicked();
     callback open-data-dir-clicked();
     callback more-settings-clicked();
@@ -393,6 +396,15 @@ export component Toolbar inherits Rectangle {
                 icon: Icons.print;
                 icon-color: Palette.fg-muted;
                 clicked => { root.print-clicked(); }
+            }
+            ToolbarIconButton {
+                tooltip-text: root.delete-tooltip;
+                tooltip-align-end: true;
+                has-icon: true;
+                enabled: root.can-delete;
+                icon: Icons.trash-can;
+                icon-color: Palette.danger;
+                clicked => { root.delete-clicked(); }
             }
             ToolbarIconButton {
                 tooltip-text: root.open-folder-tooltip;

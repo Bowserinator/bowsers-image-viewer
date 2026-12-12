@@ -21,6 +21,7 @@ enum class ImageFormat {
     Jxl,  // JPEG XL: raw codestream or ISOBMFF container
     Clip,
     Krita,
+    OpenRaster,
 };
 
 inline bool sniff_looks_like_svg(std::span<const std::byte> head) {
@@ -94,6 +95,8 @@ inline ImageFormat sniff_image_format(std::span<const std::byte> head) {
         std::string_view text(reinterpret_cast<const char*>(head.data()), head.size());
         if (text.find("application/x-krita") != std::string_view::npos)
             return ImageFormat::Krita;
+        if (text.find("image/openraster") != std::string_view::npos)
+            return ImageFormat::OpenRaster;
     }
     if (sniff_looks_like_svg(head))
         return ImageFormat::Svg;

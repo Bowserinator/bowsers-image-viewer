@@ -27,9 +27,14 @@ enum class Mode {
     Clahe,
     Threshold,
     HueSweep,
-    LumSweep
+    LumSweep,
+    ColorBlindness,
+    Notan
 };
-inline constexpr std::size_t kCHANNEL_MODE_COUNT = static_cast<std::size_t>(Mode::LumSweep) + 1;
+inline constexpr std::size_t kCHANNEL_MODE_COUNT = static_cast<std::size_t>(Mode::Notan) + 1;
+
+// Kinds of colour vision deficiency that can be simulated.
+enum class ColorBlindType { Deutan, Protan, Tritan };
 
 // Adjustable settings of the views that have any. Each view reads only its
 // own fields.
@@ -69,6 +74,10 @@ struct Params {
     float lum_center      = 128.0f;
     float lum_width       = 64.0f;
     bool lum_hide_outside = false;
+    // Colour blindness: which deficiency to simulate.
+    ColorBlindType color_blind_type = ColorBlindType::Deutan;
+    // Notan posterize: number of tone levels.
+    int notan_levels = 2;
 
     bool operator==(const Params&) const = default;
 };

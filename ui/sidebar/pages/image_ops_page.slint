@@ -5,14 +5,14 @@
 import { Palette, Metrics } from "../../theme.slint";
 import { ScrollView } from "../../widgets/scroll.slint";
 import { SquareCheck } from "../../widgets/square_check.slint";
+import { RadioOption } from "../../widgets/radio_option.slint";
 
 export enum ChannelMode {
     rgb,
     invert,
     histogram,
-    red,
-    green,
-    blue,
+    color-channels,
+    color-blindness,
     luminance,
     saturation,
     sat-hue,
@@ -20,6 +20,7 @@ export enum ChannelMode {
     dog,
     high-pass,
     adaptive-binary,
+    notan,
     superpixels,
     lsb,
     alpha,
@@ -29,54 +30,6 @@ export enum ChannelMode {
     vectorscope,
     hue-sweep,
     lum-sweep,
-}
-
-component RadioOption inherits Rectangle {
-    in property <string> label;
-    in property <color> tint;
-    in property <bool> active;
-    in property <bool> enabled: true;
-    callback clicked <=> touch.clicked;
-
-    height: 22px;
-    opacity: root.enabled ? 1.0 : 0.4;
-    horizontal-stretch: 1;
-
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-    }
-
-    HorizontalLayout {
-
-        padding-right: Metrics.spacing-sm;
-        spacing: Metrics.spacing-sm;
-        alignment: start;
-
-        Rectangle {
-            width: 14px;
-            height: 14px;
-            border-radius: self.width / 2;
-            border-width: 2px;
-            border-color: root.active ? root.tint : Palette.fg-disabled;
-            y: (parent.height - self.height) / 2;
-
-            if root.active: Rectangle {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                width: 8px;
-                height: 8px;
-                border-radius: self.width / 2;
-                background: root.tint;
-            }
-        }
-
-        Text {
-            text: root.label;
-            color: root.active ? Palette.fg-primary : Palette.fg-muted;
-            vertical-alignment: center;
-        }
-    }
 }
 
 component Separator inherits Rectangle {
@@ -143,24 +96,17 @@ export component ImageOpsPage inherits Rectangle {
             Separator { }
 
             RadioOption {
-                label: @tr("Red");
-                tint: Palette.chan-r;
-                active: root.mode == ChannelMode.red;
-                clicked => { root.mode-changed(root.mode == ChannelMode.red ? ChannelMode.rgb : ChannelMode.red); }
+                label: @tr("Color channels");
+                tint: Palette.chan-rgb;
+                active: root.mode == ChannelMode.color-channels;
+                clicked => { root.mode-changed(root.mode == ChannelMode.color-channels ? ChannelMode.rgb : ChannelMode.color-channels); }
             }
 
             RadioOption {
-                label: @tr("Green");
-                tint: Palette.chan-g;
-                active: root.mode == ChannelMode.green;
-                clicked => { root.mode-changed(root.mode == ChannelMode.green ? ChannelMode.rgb : ChannelMode.green); }
-            }
-
-            RadioOption {
-                label: @tr("Blue");
-                tint: Palette.chan-b;
-                active: root.mode == ChannelMode.blue;
-                clicked => { root.mode-changed(root.mode == ChannelMode.blue ? ChannelMode.rgb : ChannelMode.blue); }
+                label: @tr("Color blindness");
+                tint: Palette.chan-sathue;
+                active: root.mode == ChannelMode.color-blindness;
+                clicked => { root.mode-changed(root.mode == ChannelMode.color-blindness ? ChannelMode.rgb : ChannelMode.color-blindness); }
             }
 
             RadioOption {
@@ -228,6 +174,13 @@ export component ImageOpsPage inherits Rectangle {
                 tint: Palette.chan-binary;
                 active: root.mode == ChannelMode.threshold;
                 clicked => { root.mode-changed(root.mode == ChannelMode.threshold ? ChannelMode.rgb : ChannelMode.threshold); }
+            }
+
+            RadioOption {
+                label: @tr("Notan posterize");
+                tint: Palette.chan-binary;
+                active: root.mode == ChannelMode.notan;
+                clicked => { root.mode-changed(root.mode == ChannelMode.notan ? ChannelMode.rgb : ChannelMode.notan); }
             }
 
             RadioOption {

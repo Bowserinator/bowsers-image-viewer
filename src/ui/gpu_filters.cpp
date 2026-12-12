@@ -77,7 +77,7 @@ vec2 uv() {
 }
 )";
 
-const std::string kOKLAB = R"(
+const std::string kSRGB = R"(
 vec3 srgb_to_linear(vec3 c) {
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
 }
@@ -86,7 +86,9 @@ vec3 linear_to_srgb(vec3 v) {
     v = clamp(v, 0.0, 1.0);
     return mix(12.92 * v, 1.055 * pow(v, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, v));
 }
+)";
 
+const std::string kOKLAB = R"(
 vec3 rgb_to_oklab(vec3 c) {
     vec3 r = srgb_to_linear(c);
     float l = 0.4122214708 * r.r + 0.5363325363 * r.g + 0.0514459929 * r.b;
@@ -125,6 +127,7 @@ uniform float u_luma;
 uniform float u_center;
 uniform float u_width;
 uniform float u_only;
+uniform float u_variant;
 
 // Hue in degrees, or -1 for greys.
 float hue_degrees(vec3 c) {
@@ -208,6 +211,26 @@ void main() {
     } else if (m < 17.5) {
         float v = u_luma > 0.5 ? luma8(b) : max(b.r, max(b.g, b.b));
         o = vec3(v > u_threshold ? 255.0 : 0.0);
+    } else if (m > 19.5) {
+        vec3 lin = srgb_to_linear(b / 255.0);
+        vec3 r0;
+        vec3 r1;
+        vec3 r2;
+        if (u_variant < 0.5) {
+            r0 = vec3(0.367322, 0.860646, -0.227968);
+            r1 = vec3(0.280085, 0.672501, 0.047413);
+            r2 = vec3(-0.011820, 0.042940, 0.968881);
+        } else if (u_variant < 1.5) {
+            r0 = vec3(0.152286, 1.052583, -0.204868);
+            r1 = vec3(0.114503, 0.786281, 0.099216);
+            r2 = vec3(-0.003882, -0.048116, 1.051998);
+        } else {
+            r0 = vec3(1.255528, -0.076749, -0.178779);
+            r1 = vec3(-0.078411, 0.930809, 0.147602);
+            r2 = vec3(0.004733, 0.691367, 0.303900);
+        }
+        vec3 sim = vec3(dot(r0, lin), dot(r1, lin), dot(r2, lin));
+        o = floor(linear_to_srgb(sim) * 255.0 + 0.5);
     } else {
         bool inside;
         if (m < 18.5) {
@@ -358,6 +381,24 @@ void main() {
                   b.g >= mean.g - u_offset ? 255.0 : 0.0,
                   b.b >= mean.b - u_offset ? 255.0 : 0.0);
     gl_FragColor = vec4(finish(o) / 255.0, s.a);
+}
+)";
+
+// Posterizes luminance into evenly spaced tones across the image's own range.
+const std::string kNOTAN_BODY = R"(
+uniform sampler2D u_t0;
+uniform sampler2D u_t1;
+uniform sampler2D u_t2;
+uniform float u_levels;
+uniform float u_tone;
+void main() {
+    float v = texture2D(u_t0, uv()).r;
+    vec2 mm = texture2D(u_t1, vec2(0.5)).rg;
+    float range = mm.y - mm.x;
+    float t = range < 1.0e-6 ? 0.0 : clamp((v - mm.x) / range, 0.0, 1.0);
+    float band = min(floor(t * u_levels), u_levels - 1.0);
+    float o = floor(band / (u_levels - 1.0) * u_tone * 255.0 + 0.5);
+    gl_FragColor = vec4(finish(vec3(o)) / 255.0, texture2D(u_t2, uv()).a);
 }
 )";
 
@@ -672,7 +713,7 @@ struct Tex {
 
 enum class Prog {
     Point, Luma, Blur, Down, Diff, Sobel, MinMax, Norm, HighPass, Adaptive, Fill,
-    Oklab, SlicInit, SlicAssign, SlicUpdate, SlicFinal, Median, ClaheHist, ClaheLut, ClaheApply, Count
+    Oklab, SlicInit, SlicAssign, SlicUpdate, SlicFinal, Median, ClaheHist, ClaheLut, ClaheApply, Notan, Count
 };
 
 struct Input {
@@ -698,6 +739,11 @@ enum Slot : int {
     kClaheLut,
     kSlotCount,
 };
+
+constexpr const char* kUNIFORM_NAMES[] = {"u_t0", "u_t1", "u_t2", "u_size", "u_heat", "u_mode", "u_axis", "u_sigma", "u_radius",
+    "u_insize", "u_first", "u_color", "u_lowsize", "u_step", "u_cols", "u_count", "u_weight", "u_bit", "u_threshold",
+    "u_luma", "u_center", "u_width", "u_only", "u_offset", "u_imgsize", "u_grid", "u_tile", "u_stride", "u_clip",
+    "u_tiles", "u_variant", "u_levels", "u_tone"};
 
 }  // namespace
 
@@ -726,20 +772,21 @@ struct GpuFilters::Impl {
 
     // ---- Setup ----
 
-    bool build(Prog which, const std::string& body, bool needs_oklab = false) {
+    bool build(Prog which, const std::string& body, bool needs_oklab = false, bool needs_srgb = false) {
         std::string defs = "const int MAX_RADIUS = " + std::to_string(kBLUR_MAX_RADIUS) + ";\n"
                            "const int MAX_CLUSTERS = " + std::to_string(kSLIC_MAX_CLUSTERS) + ";\n"
                            "const int MAX_WINDOW = " + std::to_string(kSLIC_MAX_WINDOW) + ";\n"
                            "const int MAX_MEDIAN = " + std::to_string(kMEDIAN_MAX_RADIUS) + ";\n"
                            "const int CLAHE_SAMPLES = " + std::to_string(kCLAHE_SAMPLES) + ";\n";
-        const std::string fs = std::string(g::kFRAGMENT_PRELUDE) + defs + kCOMMON + (needs_oklab ? kOKLAB : "") + body;
-        g::GLint a           = -1;
-        auto& out            = programs[static_cast<std::size_t>(which)];
-        if (!g::compile_program(gl(), g::kQUAD_VERTEX_SOURCE, fs,
-                {"u_t0", "u_t1", "u_t2", "u_size", "u_heat", "u_mode", "u_axis", "u_sigma", "u_radius", "u_insize",
-                    "u_first", "u_color", "u_lowsize", "u_step", "u_cols", "u_count", "u_weight", "u_bit", "u_threshold",
-                    "u_luma", "u_center", "u_width", "u_only", "u_offset", "u_imgsize", "u_grid", "u_tile", "u_stride", "u_clip", "u_tiles"},
-                out, a))
+        const std::string fs = std::string(g::kFRAGMENT_PRELUDE) + defs + kCOMMON + (needs_oklab || needs_srgb ? kSRGB : "") +
+                               (needs_oklab ? kOKLAB : "") + body;
+        std::vector<const char*> uniforms;
+        for (const char* name : kUNIFORM_NAMES)
+            if (fs.find(name) != std::string::npos)
+                uniforms.push_back(name);
+        g::GLint a = -1;
+        auto& out  = programs[static_cast<std::size_t>(which)];
+        if (!g::compile_program(gl(), g::kQUAD_VERTEX_SOURCE, fs, uniforms, out, a))
             return false;
         if (attrib >= 0 && a != attrib) {
             if (out.id) {
@@ -758,7 +805,7 @@ struct GpuFilters::Impl {
         if (programs[static_cast<std::size_t>(which)].id != 0)
             return true;
         switch (which) {
-            case Prog::Point: return build(which, kPOINT_BODY);
+            case Prog::Point: return build(which, kPOINT_BODY, false, true);
             case Prog::Luma: return build(which, kLUMA_BODY);
             case Prog::Blur: return build(which, kBLUR_BODY);
             case Prog::Down: return build(which, kDOWN_BODY);
@@ -778,6 +825,7 @@ struct GpuFilters::Impl {
             case Prog::ClaheHist: return build(which, kCLAHE_HIST_BODY);
             case Prog::ClaheLut: return build(which, kCLAHE_LUT_BODY);
             case Prog::ClaheApply: return build(which, kCLAHE_APPLY_BODY);
+            case Prog::Notan: return build(which, kNOTAN_BODY);
             case Prog::Count: break;
         }
         return false;
@@ -862,11 +910,11 @@ struct GpuFilters::Impl {
             const auto filter = static_cast<g::GLint>(in.linear ? g::kLINEAR : g::kNEAREST);
             gl().TexParameteri(g::kTEXTURE_2D, g::kTEXTURE_MIN_FILTER, filter);
             gl().TexParameteri(g::kTEXTURE_2D, g::kTEXTURE_MAG_FILTER, filter);
-            gl().Uniform1i(p.at(kSAMPLERS[static_cast<std::size_t>(unit)]), unit);
+            g::set_int(gl(), p, kSAMPLERS[static_cast<std::size_t>(unit)], unit);
             ++unit;
         }
-        gl().Uniform2f(p.at("u_size"), static_cast<float>(w), static_cast<float>(h));
-        gl().Uniform1f(p.at("u_heat"), heatmap ? 1.f : 0.f);
+        g::set_vec2(gl(), p, "u_size", static_cast<float>(w), static_cast<float>(h));
+        g::set_float(gl(), p, "u_heat", heatmap ? 1.f : 0.f);
         if (set)
             set(p);
         gl().DrawArrays(g::kTRIANGLE_STRIP, 0, 4);
@@ -890,7 +938,7 @@ struct GpuFilters::Impl {
             Tex& down = scratch(base + 2 + level, nw, nh, float_format());
             const float iw = static_cast<float>(cw), ih = static_cast<float>(ch);
             if (!run(Prog::Down, down.id, nw, nh, {{cur}},
-                    [&](const g::Program& p) { gl().Uniform2f(p.at("u_insize"), iw, ih); }))
+                    [&](const g::Program& p) { g::set_vec2(gl(), p, "u_insize", iw, ih); }))
                 return nullptr;
             cur = down.id;
             cw = nw;
@@ -903,9 +951,9 @@ struct GpuFilters::Impl {
         const auto radius = static_cast<float>(std::min<double>(std::ceil(s * kBLUR_RADIUS_FACTOR), kBLUR_MAX_RADIUS));
         const auto pass = [&](g::GLuint from, Tex& to, float ax, float ay) {
             return run(Prog::Blur, to.id, cw, ch, {{from}}, [&](const g::Program& p) {
-                gl().Uniform2f(p.at("u_axis"), ax, ay);
-                gl().Uniform1f(p.at("u_sigma"), static_cast<float>(s));
-                gl().Uniform1f(p.at("u_radius"), radius);
+                g::set_vec2(gl(), p, "u_axis", ax, ay);
+                g::set_float(gl(), p, "u_sigma", static_cast<float>(s));
+                g::set_float(gl(), p, "u_radius", radius);
             });
         };
         if (!pass(cur, tmp, 1.f, 0.f) || !pass(tmp.id, out, 0.f, 1.f))
@@ -926,8 +974,8 @@ struct GpuFilters::Impl {
             const float iw = static_cast<float>(cw), ih = static_cast<float>(ch);
             const bool is_first = first;
             if (!run(Prog::MinMax, t.id, nw, nh, {{cur}}, [&](const g::Program& p) {
-                    gl().Uniform2f(p.at("u_insize"), iw, ih);
-                    gl().Uniform1f(p.at("u_first"), is_first ? 1.f : 0.f);
+                    g::set_vec2(gl(), p, "u_insize", iw, ih);
+                    g::set_float(gl(), p, "u_first", is_first ? 1.f : 0.f);
                 }))
                 return nullptr;
             cur   = t.id;
@@ -991,7 +1039,7 @@ struct GpuFilters::Impl {
         const double sigma = std::max(1.0, static_cast<double>(std::min(w, h)) * pr.adaptive_block_percent / 100.0);
         const Tex* mean    = blur(src, w, h, sigma, 0);
         return mean && run(Prog::Adaptive, target, w, h, {{src}, {mean->id, true}},
-                           [&](const g::Program& p) { gl().Uniform1f(p.at("u_offset"), pr.adaptive_offset); }, heat);
+                           [&](const g::Program& p) { g::set_float(gl(), p, "u_offset", pr.adaptive_offset); }, heat);
     }
 
     bool superpixels(g::GLuint src, int w, int h, const channel::Params& pr, bool heat, g::GLuint target) {
@@ -1014,7 +1062,7 @@ struct GpuFilters::Impl {
             Tex& down = scratch(kBlurBase + 2 * kBlurSlots + ping, nw, nh, false);
             const float iw = static_cast<float>(lw), ih = static_cast<float>(lh);
             if (!run(Prog::Down, down.id, nw, nh, {{cur}},
-                    [&](const g::Program& p) { gl().Uniform2f(p.at("u_insize"), iw, ih); }))
+                    [&](const g::Program& p) { g::set_vec2(gl(), p, "u_insize", iw, ih); }))
                 return false;
             cur = down.id;
             lw  = nw;
@@ -1043,13 +1091,13 @@ struct GpuFilters::Impl {
         const float flw = static_cast<float>(lw), flh = static_cast<float>(lh);
 
         if (!run(Prog::SlicInit, centres[0]->id, count, 2, {{lab.id}}, [&](const g::Program& p) {
-                gl().Uniform2f(p.at("u_lowsize"), flw, flh);
-                gl().Uniform1f(p.at("u_step"), fstep);
-                gl().Uniform1f(p.at("u_cols"), static_cast<float>(cols));
+                g::set_vec2(gl(), p, "u_lowsize", flw, flh);
+                g::set_float(gl(), p, "u_step", fstep);
+                g::set_float(gl(), p, "u_cols", static_cast<float>(cols));
             }))
             return false;
         if (!run(Prog::Fill, labels[0]->id, lw, lh, {}, [&](const g::Program& p) {
-                gl().Uniform4f(p.at("u_color"), -1.f, 0.f, 0.f, 1.f);
+                g::set_vec4(gl(), p, "u_color", -1.f, 0.f, 0.f, 1.f);
             }))
             return false;
 
@@ -1057,42 +1105,59 @@ struct GpuFilters::Impl {
         for (int it = 0; it < std::clamp(pr.superpixel_iterations, 1, 50); ++it) {
             if (!run(Prog::SlicAssign, labels[1 - l]->id, lw, lh, {{lab.id}, {centres[c]->id}, {labels[l]->id}},
                     [&](const g::Program& p) {
-                        gl().Uniform1f(p.at("u_step"), fstep);
-                        gl().Uniform1f(p.at("u_count"), fcount);
-                        gl().Uniform1f(p.at("u_weight"), weight);
+                        g::set_float(gl(), p, "u_step", fstep);
+                        g::set_float(gl(), p, "u_count", fcount);
+                        g::set_float(gl(), p, "u_weight", weight);
                     }))
                 return false;
             l = 1 - l;
             if (!run(Prog::SlicUpdate, centres[1 - c]->id, count, 2, {{lab.id}, {labels[l]->id}, {centres[c]->id}},
                     [&](const g::Program& p) {
-                        gl().Uniform2f(p.at("u_lowsize"), flw, flh);
-                        gl().Uniform1f(p.at("u_step"), fstep);
-                        gl().Uniform1f(p.at("u_count"), fcount);
+                        g::set_vec2(gl(), p, "u_lowsize", flw, flh);
+                        g::set_float(gl(), p, "u_step", fstep);
+                        g::set_float(gl(), p, "u_count", fcount);
                     }))
                 return false;
             c = 1 - c;
         }
 
         return run(Prog::SlicFinal, target, w, h, {{src}, {centres[c]->id}}, [&](const g::Program& p) {
-            gl().Uniform2f(p.at("u_lowsize"), flw, flh);
-            gl().Uniform1f(p.at("u_step"), fstep);
-            gl().Uniform1f(p.at("u_count"), fcount);
-            gl().Uniform1f(p.at("u_weight"), weight);
+            g::set_vec2(gl(), p, "u_lowsize", flw, flh);
+            g::set_float(gl(), p, "u_step", fstep);
+            g::set_float(gl(), p, "u_count", fcount);
+            g::set_float(gl(), p, "u_weight", weight);
         }, heat);
+    }
+
+    bool notan(g::GLuint src, int w, int h, const channel::Params& pr, bool heat, g::GLuint target) {
+        Tex* lum = nullptr;
+        if (!luma(src, w, h, lum))
+            return false;
+        const Tex* range = min_max(*lum);
+        if (!range)
+            return false;
+        const auto levels = static_cast<float>(std::clamp(pr.notan_levels, 2, 8));
+        return run(Prog::Notan, target, w, h, {{lum->id}, {range->id}, {src}},
+            [&](const g::Program& p) {
+                g::set_float(gl(), p, "u_levels", levels);
+                g::set_float(gl(), p, "u_tone", static_cast<float>(kNOTAN_MAX_TONE_PERCENT) / 100.f);
+            },
+            heat);
     }
 
     bool point(g::GLuint src, int w, int h, channel::Mode mode, const channel::Params& pr, bool heat,
         g::GLuint target) {
         return run(Prog::Point, target, w, h, {{src}},
             [&](const g::Program& p) {
-                gl().Uniform1f(p.at("u_mode"), static_cast<float>(mode));
-                gl().Uniform1f(p.at("u_bit"), static_cast<float>(pr.lsb_bit));
-                gl().Uniform1f(p.at("u_threshold"), static_cast<float>(pr.threshold_value));
-                gl().Uniform1f(p.at("u_luma"), pr.threshold_luma ? 1.f : 0.f);
+                g::set_float(gl(), p, "u_mode", static_cast<float>(mode));
+                g::set_float(gl(), p, "u_bit", static_cast<float>(pr.lsb_bit));
+                g::set_float(gl(), p, "u_threshold", static_cast<float>(pr.threshold_value));
+                g::set_float(gl(), p, "u_luma", pr.threshold_luma ? 1.f : 0.f);
                 const bool hue = mode == channel::Mode::HueSweep;
-                gl().Uniform1f(p.at("u_center"), hue ? pr.hue_center : pr.lum_center);
-                gl().Uniform1f(p.at("u_width"), hue ? pr.hue_width : pr.lum_width);
-                gl().Uniform1f(p.at("u_only"), (hue ? pr.hue_hide_outside : pr.lum_hide_outside) ? 1.f : 0.f);
+                g::set_float(gl(), p, "u_center", hue ? pr.hue_center : pr.lum_center);
+                g::set_float(gl(), p, "u_width", hue ? pr.hue_width : pr.lum_width);
+                g::set_float(gl(), p, "u_only", (hue ? pr.hue_hide_outside : pr.lum_hide_outside) ? 1.f : 0.f);
+                g::set_float(gl(), p, "u_variant", static_cast<float>(pr.color_blind_type));
             },
             heat);
     }
@@ -1100,7 +1165,7 @@ struct GpuFilters::Impl {
     bool median(g::GLuint src, int w, int h, const channel::Params& pr, bool heat, g::GLuint target) {
         const auto radius = static_cast<float>(std::clamp(pr.median_radius, 1, kMEDIAN_MAX_RADIUS));
         return run(Prog::Median, target, w, h, {{src}},
-            [&](const g::Program& p) { gl().Uniform1f(p.at("u_radius"), radius); }, heat);
+            [&](const g::Program& p) { g::set_float(gl(), p, "u_radius", radius); }, heat);
     }
 
     bool clahe(g::GLuint src, int w, int h, const channel::Params& pr, bool heat, g::GLuint target) {
@@ -1118,23 +1183,23 @@ struct GpuFilters::Impl {
 
         Tex& hist = scratch(kClaheHist, 256, tiles, true);
         Tex& lut  = scratch(kClaheLut, 256, tiles, true);
-        const auto grid = [&](const g::Program& p) { gl().Uniform2f(p.at("u_grid"), static_cast<float>(gx), static_cast<float>(gy)); };
+        const auto grid = [&](const g::Program& p) { g::set_vec2(gl(), p, "u_grid", static_cast<float>(gx), static_cast<float>(gy)); };
         if (!run(Prog::ClaheHist, hist.id, 256, tiles, {{src}}, [&](const g::Program& p) {
                 grid(p);
-                gl().Uniform2f(p.at("u_imgsize"), static_cast<float>(w), static_cast<float>(h));
-                gl().Uniform1f(p.at("u_tile"), static_cast<float>(tile));
-                gl().Uniform1f(p.at("u_stride"), stride);
+                g::set_vec2(gl(), p, "u_imgsize", static_cast<float>(w), static_cast<float>(h));
+                g::set_float(gl(), p, "u_tile", static_cast<float>(tile));
+                g::set_float(gl(), p, "u_stride", stride);
             }))
             return false;
         if (!run(Prog::ClaheLut, lut.id, 256, tiles, {{hist.id}}, [&](const g::Program& p) {
                 grid(p);
-                gl().Uniform1f(p.at("u_clip"), std::max(pr.clahe_clip, 1.0f));
+                g::set_float(gl(), p, "u_clip", std::max(pr.clahe_clip, 1.0f));
             }))
             return false;
         return run(Prog::ClaheApply, target, w, h, {{src}, {lut.id}}, [&](const g::Program& p) {
             grid(p);
-            gl().Uniform1f(p.at("u_tile"), static_cast<float>(tile));
-            gl().Uniform1f(p.at("u_tiles"), static_cast<float>(tiles));
+            g::set_float(gl(), p, "u_tile", static_cast<float>(tile));
+            g::set_float(gl(), p, "u_tiles", static_cast<float>(tiles));
         }, heat);
     }
 };
@@ -1166,6 +1231,7 @@ bool GpuFilters::supports(channel::Mode mode) const {
         case M::SobelEdge:
         case M::Dog:
         case M::Superpixels:
+        case M::Notan:
         case M::Clahe: return m_impl->env.half_targets;
         default: return true;
     }
@@ -1195,6 +1261,7 @@ bool GpuFilters::render(gl::GLuint src, int w, int h, channel::Mode mode, const 
         case M::AdaptiveBinary: ok = im.adaptive_binary(src, w, h, params, heatmap, target); break;
         case M::Superpixels: ok = im.superpixels(src, w, h, params, heatmap, target); break;
         case M::Median: ok = im.median(src, w, h, params, heatmap, target); break;
+        case M::Notan: ok = im.notan(src, w, h, params, heatmap, target); break;
         case M::Clahe: ok = im.clahe(src, w, h, params, heatmap, target); break;
         default: ok = im.point(src, w, h, mode, params, heatmap, target); break;
     }
