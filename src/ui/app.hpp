@@ -228,6 +228,12 @@ private:
     void close_edit_tool(bool restore_pixels = true);
     void reset_active_edit();
     void apply_active_edit();
+    void open_resize_dialog();
+    void close_resize_dialog();
+    void sync_resize_dialog();
+    void on_resize_edited(float value, bool is_width);
+    void on_resize_link_toggled();
+    void confirm_resize();
     void on_edit_params_changed();
     void on_crop_changed(float x, float y, float w, float h);
     void on_curves_space_changed(EditColorSpace space);
@@ -419,6 +425,14 @@ private:
     bool m_reverse_panorama_pitch = true;
     bool m_filter_favorites       = false;
     bool m_confirm_before_delete  = true;
+
+    edit::ResizeMethod m_resize_method = edit::ResizeMethod::BicubicSmoother;
+    bool m_resize_linked               = true;
+    int m_resize_pane_id               = 0;
+    int m_resize_base_w                = 0;
+    int m_resize_base_h                = 0;
+    int m_resize_w                     = 0;
+    int m_resize_h                     = 0;
 
     bool m_edits_on_cpu = false;
 

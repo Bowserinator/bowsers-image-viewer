@@ -1,0 +1,346 @@
+// Centered dialog for changing the pixel size of the current image.
+
+import { Palette, Metrics, ResizeMethod } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { PanelActionButton, Fmt } from "floating_panel.slint";
+import { DropdownRow, DropdownFrame } from "dropdown_menu.slint";
+import { ToolbarIconButton } from "toolbar.slint";
+
+component NumberField inherits Rectangle {
+    in property <float> value: 1;
+    callback committed(float);
+    callback edited(float);
+
+    height: 24px;
+    background: Palette.bg-panel-alt;
+    border-width: Metrics.border-width;
+    border-color: input.has-focus ? Palette.accent : Palette.border;
+
+    public function focus-input() {
+        input.focus();
+        input.select-all();
+    }
+
+    public function commit() {
+        if (input.text.to-float() != root.value) {
+            root.committed(input.text.to-float());
+        }
+        input.text = "" + root.value;
+    }
+
+    changed value => {
+        if (!input.has-focus) {
+            input.text = "" + root.value;
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Metrics.spacing-sm;
+        padding-right: Metrics.spacing-sm;
+
+        input := TextInput {
+            text: "" + root.value;
+            input-type: InputType.number;
+            color: Palette.fg-primary;
+            font-size: Metrics.font-size-md;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            accepted => { root.commit(); }
+            edited => { root.edited(input.text.to-float()); }
+            changed has-focus => {
+                if (!self.has-focus) {
+                    root.commit();
+                }
+            }
+        }
+    }
+}
+
+component MethodSelect inherits Rectangle {
+    in property <ResizeMethod> method;
+    callback selected(ResizeMethod);
+
+    pure function label(m: ResizeMethod) -> string {
+        return m == ResizeMethod.bicubic-smoother ? @tr("Bicubic smoother (enlargement)")
+            : m == ResizeMethod.bicubic-sharper ? @tr("Bicubic sharper (reduction)")
+            : m == ResizeMethod.bicubic ? @tr("Bicubic (smooth gradients)")
+            : m == ResizeMethod.bilinear ? @tr("Bilinear (hard edges)")
+            : @tr("Nearest Neighbor");
+    }
+
+    height: 24px;
+    background: touch.has-hover ? Palette.bg-active.with-alpha(0.10) : Palette.bg-panel-alt;
+    border-width: Metrics.border-width;
+    border-color: Palette.border;
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { menu.show(); }
+    }
+
+    HorizontalLayout {
+        padding-left: Metrics.spacing-sm;
+        padding-right: Metrics.spacing-sm;
+        spacing: Metrics.spacing-sm;
+
+        Text {
+            text: root.label(root.method);
+            color: Palette.fg-primary;
+            font-size: Metrics.font-size-md;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: "▾";
+            color: Palette.fg-muted;
+            font-size: Metrics.font-size-md;
+            vertical-alignment: center;
+        }
+    }
+
+    menu := PopupWindow {
+        x: 0px;
+        y: root.height;
+        width: root.width;
+        close-policy: close-on-click-outside;
+
+        DropdownFrame {
+            DropdownRow {
+                icon: Icons.checkmark;
+                show-icon: root.method == ResizeMethod.bicubic-smoother;
+                label: root.label(ResizeMethod.bicubic-smoother);
+                clicked => { menu.close(); root.selected(ResizeMethod.bicubic-smoother); }
+            }
+            DropdownRow {
+                icon: Icons.checkmark;
+                show-icon: root.method == ResizeMethod.bicubic-sharper;
+                label: root.label(ResizeMethod.bicubic-sharper);
+                clicked => { menu.close(); root.selected(ResizeMethod.bicubic-sharper); }
+            }
+            DropdownRow {
+                icon: Icons.checkmark;
+                show-icon: root.method == ResizeMethod.bicubic;
+                label: root.label(ResizeMethod.bicubic);
+                clicked => { menu.close(); root.selected(ResizeMethod.bicubic); }
+            }
+            DropdownRow {
+                icon: Icons.checkmark;
+                show-icon: root.method == ResizeMethod.bilinear;
+                label: root.label(ResizeMethod.bilinear);
+                clicked => { menu.close(); root.selected(ResizeMethod.bilinear); }
+            }
+            DropdownRow {
+                icon: Icons.checkmark;
+                show-icon: root.method == ResizeMethod.nearest;
+                label: root.label(ResizeMethod.nearest);
+                clicked => { menu.close(); root.selected(ResizeMethod.nearest); }
+            }
+        }
+    }
+}
+
+export component ResizeModal inherits Rectangle {
+    in property <float> width-px: 1;
+    in property <float> height-px: 1;
+    in property <bool> linked: true;
+    in property <ResizeMethod> method: ResizeMethod.bicubic-smoother;
+
+    callback width-committed(float);
+    callback height-committed(float);
+    callback link-toggled();
+    callback method-selected(ResizeMethod);
+    callback confirmed();
+    callback cancelled();
+
+    background: #00000080;
+
+    TouchArea {
+        clicked => { root.cancelled(); }
+    }
+
+    scope := FocusScope {
+        init => { width-field.focus-input(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancelled();
+                return accept;
+            }
+            reject
+        }
+
+        card := Rectangle {
+            width: min(360px, root.width - 32px);
+            height: content.preferred-height + 2 * Metrics.border-width;
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            background: Palette.bg-panel;
+            border-width: Metrics.border-width;
+            border-color: Palette.border-strong;
+
+            TouchArea { }
+
+            content := VerticalLayout {
+                padding: Metrics.border-width;
+
+                HorizontalLayout {
+                    padding-left: Metrics.spacing-md;
+                    padding-right: Metrics.spacing-sm;
+                    padding-top: Metrics.spacing-sm;
+                    padding-bottom: Metrics.spacing-xs;
+
+                    Text {
+                        text: @tr("Resize");
+                        color: Palette.fg-primary;
+                        font-size: Metrics.font-size-md;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    height: Metrics.border-width;
+                    background: Palette.border;
+                }
+
+                VerticalLayout {
+                    padding-left: Metrics.spacing-md;
+                    padding-right: Metrics.spacing-md;
+                    padding-top: Metrics.spacing-xs;
+                    padding-bottom: Metrics.spacing-md;
+                    spacing: Metrics.spacing-md;
+
+                    Text {
+                        text: @tr("Image Size: {} px × {} px (~{} MB)", root.width-px, root.height-px,
+                            Fmt.fmt1(root.width-px * root.height-px * 4 / 1048576));
+                        color: Palette.fg-muted;
+                        font-size: Metrics.font-size-sm;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Metrics.spacing-sm;
+
+                        Rectangle {
+                            width: 28px;
+                            ToolbarIconButton {
+                                y: (parent.height - self.height) / 2;
+                                active: root.linked;
+                                tooltip-text: @tr("Keep aspect ratio");
+                                has-icon: true;
+                                icon: Icons.link;
+                                icon-color: root.linked ? Palette.accent : Palette.fg-muted;
+                                clicked => { root.link-toggled(); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: Metrics.spacing-sm;
+                            horizontal-stretch: 1;
+
+                            HorizontalLayout {
+                                spacing: Metrics.spacing-sm;
+                                Text {
+                                    text: @tr("Width");
+                                    width: 56px;
+                                    color: Palette.fg-primary;
+                                    font-size: Metrics.font-size-sm;
+                                    vertical-alignment: center;
+                                }
+                                width-field := NumberField {
+                                    value: root.width-px;
+                                    committed(v) => { root.width-committed(v); }
+                                    edited(v) => { root.width-committed(v); }
+                                }
+                                Text {
+                                    text: @tr("px");
+                                    width: 16px;
+                                    color: Palette.fg-muted;
+                                    font-size: Metrics.font-size-sm;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: Metrics.spacing-sm;
+                                Text {
+                                    text: @tr("Height");
+                                    width: 56px;
+                                    color: Palette.fg-primary;
+                                    font-size: Metrics.font-size-sm;
+                                    vertical-alignment: center;
+                                }
+                                height-field := NumberField {
+                                    value: root.height-px;
+                                    committed(v) => { root.height-committed(v); }
+                                    edited(v) => { root.height-committed(v); }
+                                }
+                                Text {
+                                    text: @tr("px");
+                                    width: 16px;
+                                    color: Palette.fg-muted;
+                                    font-size: Metrics.font-size-sm;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Metrics.spacing-sm;
+                        Text {
+                            text: @tr("Resample");
+                            width: 56px;
+                            color: Palette.fg-primary;
+                            font-size: Metrics.font-size-sm;
+                            vertical-alignment: center;
+                        }
+                        MethodSelect {
+                            horizontal-stretch: 1;
+                            method: root.method;
+                            selected(m) => { root.method-selected(m); }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: Metrics.border-width;
+                    background: Palette.border;
+                }
+
+                HorizontalLayout {
+                    padding: Metrics.spacing-sm;
+                    padding-right: Metrics.spacing-md;
+                    spacing: Metrics.spacing-sm;
+                    alignment: end;
+
+                    Rectangle {
+                        width: 76px;
+                        height: 26px;
+                        PanelActionButton {
+                            width: 100%;
+                            height: 100%;
+                            text: @tr("Cancel");
+                            clicked => { root.cancelled(); }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 76px;
+                        height: 26px;
+                        PanelActionButton {
+                            width: 100%;
+                            height: 100%;
+                            text: @tr("OK");
+                            primary: true;
+                            clicked => {
+                                width-field.commit();
+                                height-field.commit();
+                                root.confirmed();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

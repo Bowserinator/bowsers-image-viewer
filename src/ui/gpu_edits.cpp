@@ -20,6 +20,7 @@ constexpr float kPERCENT_SCALE = 100.0f;
 constexpr float kMIN_GAMMA     = 0.1f;
 constexpr float kMAX_GAMMA     = 10.0f;
 constexpr float kDEG_FULL      = 360.0f;
+constexpr int kRESIZE_MAX_TAPS = 48;
 
 constexpr const char* kCROP_BODY = R"(
 uniform sampler2D u_t0;
@@ -276,25 +277,106 @@ void main() {
     vec3 c = s.rgb;
     float mx = max(c.r, max(c.g, c.b));
     float mn = min(c.r, min(c.g, c.b));
-    float avg = (c.r + c.g + c.b) / 3.0;
-    float cur = mx - mn;
-    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    float hsv_s = mx > 1e-4 ? (mx - mn) / mx : 0.0;
+    float vib = u_params.x;
 
     float skin_guard = 1.0;
-    if (u_params.x > 0.0 && c.r > c.g && c.g > c.b) {
+    if (vib > 0.0 && c.r > c.g && c.g > c.b) {
         float warm = clamp((c.r - c.b) * 1.5, 0.0, 1.0);
         skin_guard = 1.0 - 0.35 * warm;
     }
 
-    float vib_amt = u_params.x * (1.0 - cur) * skin_guard;
-    if (abs(vib_amt) > 1e-4)
-        c = clamp(c + (c - avg) * vib_amt * 1.4, 0.0, 1.0);
+    if (hsv_s > 1e-4 && abs(vib) > 1e-4) {
+        float s_new = vib > 0.0
+            ? 1.0 - pow(max(1.0 - hsv_s, 0.0), 1.0 + 2.0 * vib * skin_guard)
+            : hsv_s * (1.0 + vib * hsv_s);
+        c = mx + (c - mx) * (s_new / hsv_s);
+    }
 
-    if (abs(u_params.y) > 1e-4)
+    if (abs(u_params.y) > 1e-4) {
+        float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
         c = clamp(luma + (c - luma) * (1.0 + u_params.y), 0.0, 1.0);
+    }
 
     c = floor(c * 255.0 + 0.5) / 255.0;
     gl_FragColor = vec4(c, s.a);
+}
+)";
+
+constexpr const char* kRESIZE_BODY = R"(
+uniform sampler2D u_t0;
+uniform vec2 u_in_size;
+uniform vec2 u_out_size;
+uniform vec2 u_skip;
+uniform vec4 u_kernel;
+uniform float u_nearest;
+
+float kernel_weight(float x) {
+    x = abs(x);
+    if (u_kernel.w > 0.5)
+        return x < 1.0 ? 1.0 - x : 0.0;
+    float b = u_kernel.y;
+    float c = u_kernel.z;
+    float x2 = x * x;
+    float x3 = x2 * x;
+    if (x < 1.0)
+        return ((12.0 - 9.0 * b - 6.0 * c) * x3 + (-18.0 + 12.0 * b + 6.0 * c) * x2 + (6.0 - 2.0 * b)) / 6.0;
+    if (x < 2.0)
+        return ((-b - 6.0 * c) * x3 + (6.0 * b + 30.0 * c) * x2 + (-12.0 * b - 48.0 * c) * x + (8.0 * b + 24.0 * c)) / 6.0;
+    return 0.0;
+}
+
+void main() {
+    vec2 out_px = floor(gl_FragCoord.xy);
+    vec2 scale = u_in_size / u_out_size;
+    vec2 center = (out_px + 0.5) * scale;
+
+    if (u_nearest > 0.5) {
+        vec2 p = min(floor(center), u_in_size - 1.0);
+        gl_FragColor = texture2D(u_t0, (p + 0.5) / u_in_size);
+        return;
+    }
+
+    vec2 stretch = max(scale, vec2(1.0));
+    vec2 limit = u_kernel.x * (vec2(1.0) - u_skip);
+    vec2 reach = limit * stretch;
+    vec2 first = ceil(center - reach - 0.5);
+    vec2 step = max((ceil(2.0 * reach) + 1.0) / float(MAX_TAPS), vec2(1.0));
+
+    float wx[MAX_TAPS];
+    int nx = 0;
+    float total_x = 0.0;
+    for (int i = 0; i < MAX_TAPS; ++i) {
+        float d = (first.x + float(i) * step.x + 0.5 - center.x) / stretch.x;
+        if (d > limit.x) break;
+        wx[i] = kernel_weight(d);
+        total_x += wx[i];
+        nx = i + 1;
+    }
+
+    vec4 sum = vec4(0.0);
+    float total_y = 0.0;
+    for (int j = 0; j < MAX_TAPS; ++j) {
+        float py = first.y + float(j) * step.y;
+        float dy = (py + 0.5 - center.y) / stretch.y;
+        if (dy > limit.y) break;
+        float wy = kernel_weight(dy);
+        float qy = clamp(floor(py), 0.0, u_in_size.y - 1.0);
+        vec4 row = vec4(0.0);
+        for (int i = 0; i < MAX_TAPS; ++i) {
+            if (i >= nx) break;
+            float qx = clamp(floor(first.x + float(i) * step.x), 0.0, u_in_size.x - 1.0);
+            vec4 t = texture2D(u_t0, (vec2(qx, qy) + 0.5) / u_in_size);
+            row += vec4(t.rgb * t.a, t.a) * wx[i];
+        }
+        sum += row * wy;
+        total_y += wy;
+    }
+
+    sum /= (total_x * total_y);
+    float a = clamp(sum.a, 0.0, 1.0);
+    vec3 rgb = a > 1e-4 ? clamp(sum.rgb / a, 0.0, 1.0) : vec3(0.0);
+    gl_FragColor = vec4(rgb, a);
 }
 )";
 
@@ -326,6 +408,7 @@ struct GpuEdits::Impl {
         ChannelLuts,
         ColorBalance,
         Vibrance,
+        Resize,
         Count,
     };
 
@@ -392,6 +475,11 @@ struct GpuEdits::Impl {
                 return build(which, prelude + kCOLOR_BALANCE_BODY, {"u_t0", "u_size", "u_params"});
             case Prog::Vibrance:
                 return build(which, prelude + kVIBRANCE_BODY, {"u_t0", "u_size", "u_params"});
+            case Prog::Resize: {
+                const std::string defs = "const int MAX_TAPS = " + std::to_string(kRESIZE_MAX_TAPS) + ";\n";
+                return build(which, prelude + defs + kRESIZE_BODY,
+                    {"u_t0", "u_in_size", "u_out_size", "u_skip", "u_kernel", "u_nearest"});
+            }
             case Prog::Count: break;
         }
         return false;
@@ -548,6 +636,24 @@ struct GpuEdits::Impl {
                         gl().Uniform2f(p.at("u_size"), static_cast<float>(out_w), static_cast<float>(out_h));
                         gl().Uniform4f(p.at("u_params"), dr, dg, db, a.preserve_luminosity ? 1.0f : 0.0f);
                     });
+                } else if constexpr (std::is_same_v<T, edit::ResizeEdit>) {
+                    if (a.width != out_w || a.height != out_h)
+                        return false;
+                    float support = 2.0f, b = 0.0f, c = 0.5f, linear = 0.0f;
+                    switch (a.method) {
+                        case edit::ResizeMethod::BicubicSmoother: b = 1.0f; c = 0.0f; break;
+                        case edit::ResizeMethod::Bicubic: b = 1.0f / 3.0f; c = 1.0f / 3.0f; break;
+                        case edit::ResizeMethod::Bilinear: support = 1.0f; b = 0.0f; c = 0.0f; linear = 1.0f; break;
+                        case edit::ResizeMethod::BicubicSharper:
+                        case edit::ResizeMethod::Nearest: break;
+                    }
+                    return run_pass(Prog::Resize, src, target, out_w, out_h, [&](const g::Program& p) {
+                        gl().Uniform2f(p.at("u_in_size"), static_cast<float>(src_w), static_cast<float>(src_h));
+                        gl().Uniform2f(p.at("u_out_size"), static_cast<float>(out_w), static_cast<float>(out_h));
+                        gl().Uniform2f(p.at("u_skip"), src_w == out_w ? 1.0f : 0.0f, src_h == out_h ? 1.0f : 0.0f);
+                        gl().Uniform4f(p.at("u_kernel"), support, b, c, linear);
+                        gl().Uniform1f(p.at("u_nearest"), a.method == edit::ResizeMethod::Nearest ? 1.0f : 0.0f);
+                    });
                 } else {
                     if (src_w != out_w || src_h != out_h)
                         return false;
@@ -676,6 +782,9 @@ bool GpuEdits::render_stack(gl::GLuint src, int src_w, int src_h,
                 const auto rect = edit::crop_rect(cur_w, cur_h, *crop);
                 next_w          = rect.w;
                 next_h          = rect.h;
+            } else if (const auto* resize = std::get_if<edit::ResizeEdit>(steps[i])) {
+                next_w = resize->width;
+                next_h = resize->height;
             }
             if (next_w <= 0 || next_h <= 0) {
                 ok = false;

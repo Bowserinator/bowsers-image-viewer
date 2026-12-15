@@ -17,6 +17,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "butil/log.hpp"
@@ -313,6 +314,28 @@ edit::ColorSpace to_edit_color_space(EditColorSpace space) {
         case EditColorSpace::Hsv: return edit::ColorSpace::Hsv;
         case EditColorSpace::Rgb:
         default: return edit::ColorSpace::Rgb;
+    }
+}
+
+edit::ResizeMethod to_edit_resize_method(ResizeMethod method) {
+    switch (method) {
+        case ResizeMethod::BicubicSharper: return edit::ResizeMethod::BicubicSharper;
+        case ResizeMethod::Bicubic: return edit::ResizeMethod::Bicubic;
+        case ResizeMethod::Bilinear: return edit::ResizeMethod::Bilinear;
+        case ResizeMethod::Nearest: return edit::ResizeMethod::Nearest;
+        case ResizeMethod::BicubicSmoother:
+        default: return edit::ResizeMethod::BicubicSmoother;
+    }
+}
+
+ResizeMethod to_ui_resize_method(edit::ResizeMethod method) {
+    switch (method) {
+        case edit::ResizeMethod::BicubicSharper: return ResizeMethod::BicubicSharper;
+        case edit::ResizeMethod::Bicubic: return ResizeMethod::Bicubic;
+        case edit::ResizeMethod::Bilinear: return ResizeMethod::Bilinear;
+        case edit::ResizeMethod::Nearest: return ResizeMethod::Nearest;
+        case edit::ResizeMethod::BicubicSmoother:
+        default: return ResizeMethod::BicubicSmoother;
     }
 }
 
@@ -731,6 +754,16 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     m_window->on_request_edit_reset([this] { reset_active_edit(); });
     m_window->on_request_edit_apply([this] { apply_active_edit(); });
     m_window->on_request_edit_close([this] { close_edit_tool(true); });
+    m_window->on_request_resize_open([this] { open_resize_dialog(); });
+    m_window->on_request_resize_width_committed([this](float v) { on_resize_edited(v, true); });
+    m_window->on_request_resize_height_committed([this](float v) { on_resize_edited(v, false); });
+    m_window->on_request_resize_link_toggled([this] { on_resize_link_toggled(); });
+    m_window->on_request_resize_method_changed([this](ResizeMethod m) {
+        m_resize_method = to_edit_resize_method(m);
+        persist_state();
+    });
+    m_window->on_request_resize_confirmed([this] { confirm_resize(); });
+    m_window->on_request_resize_cancelled([this] { close_resize_dialog(); });
     m_window->on_request_crop_changed([this](float x, float y, float w, float h) { on_crop_changed(x, y, w, h); });
     m_window->on_request_curves_space_changed([this](EditColorSpace s) { on_curves_space_changed(s); });
     m_window->on_request_curves_channel_changed([this](int c) { on_curves_channel_changed(c); });
@@ -1336,6 +1369,13 @@ void AppController::apply_persisted_state() {
             m_window->set_confirm_before_delete(*b);
         }
     }
+    if (auto v = m_store->get(kSTORE_KEY_RESIZE_METHOD)) {
+        if (auto n = butil::str_to<int>(*v);
+            n && *n >= 0 && *n <= static_cast<int>(edit::ResizeMethod::Nearest)) {
+            m_resize_method = static_cast<edit::ResizeMethod>(*n);
+            m_window->set_resize_method(to_ui_resize_method(m_resize_method));
+        }
+    }
     if (auto v = m_store->get(kSTORE_KEY_SHOW_HOVER_INFO)) {
         if (auto b = butil::str_to<bool>(*v))
             m_window->set_show_hover_info(*b);
@@ -1395,6 +1435,7 @@ void AppController::persist_state() {
     m_store->set(kSTORE_KEY_SYNC_SPLIT_VIEW, bool_str(m_sync_split_view));
     m_store->set(kSTORE_KEY_REVERSE_PANORAMA_PITCH, bool_str(m_reverse_panorama_pitch));
     m_store->set(kSTORE_KEY_CONFIRM_BEFORE_DELETE, bool_str(m_confirm_before_delete));
+    m_store->set(kSTORE_KEY_RESIZE_METHOD, std::to_string(static_cast<int>(m_resize_method)));
     m_store->set(kSTORE_KEY_SHOW_HOVER_INFO, bool_str(m_window->get_show_hover_info()));
     m_store->set(kSTORE_KEY_MARK_CURRENT_COLOR, bool_str(m_window->get_mark_current_color()));
     m_store->set(kSTORE_KEY_VIDEO_VOLUME, std::to_string(m_video->volume()));
@@ -3242,6 +3283,68 @@ void AppController::apply_active_edit() {
 
     edit_history(*pane).push(std::move(*action));
     close_edit_tool(/*restore_pixels=*/false);
+    refresh_edited_pixels(*pane, /*use_base_cache=*/false);
+}
+
+void AppController::open_resize_dialog() {
+    auto& pane = focused_pane();
+    if (!pane.doc || pane.showing_empty || m_video->active())
+        return;
+    if (m_active_edit_tool != EditTool::None)
+        close_edit_tool(/*restore_pixels=*/true);
+
+    const auto [w, h] = edit_base_dimensions(pane);
+    if (w <= 0 || h <= 0)
+        return;
+
+    m_resize_pane_id = pane.id;
+    m_resize_base_w  = w;
+    m_resize_base_h  = h;
+    m_resize_w       = w;
+    m_resize_h       = h;
+    m_resize_linked  = true;
+    sync_resize_dialog();
+    m_window->set_resize_method(to_ui_resize_method(m_resize_method));
+    m_window->set_resize_open(true);
+}
+
+void AppController::close_resize_dialog() {
+    m_resize_pane_id = 0;
+    m_window->set_resize_open(false);
+}
+
+void AppController::sync_resize_dialog() {
+    m_window->set_resize_width(static_cast<float>(m_resize_w));
+    m_window->set_resize_height(static_cast<float>(m_resize_h));
+    m_window->set_resize_linked(m_resize_linked);
+}
+
+void AppController::on_resize_edited(float value, bool is_width) {
+    constexpr float kMAX_TYPED = 1.0e6f;
+    const int v                = static_cast<int>(std::lround(std::clamp(value, 0.0f, kMAX_TYPED)));
+    std::tie(m_resize_w, m_resize_h) = edit::resize_dimensions(
+        m_resize_base_w, m_resize_base_h, v, is_width, is_width ? m_resize_h : m_resize_w, m_resize_linked);
+    sync_resize_dialog();
+}
+
+void AppController::on_resize_link_toggled() {
+    m_resize_linked = !m_resize_linked;
+    if (m_resize_linked) {
+        std::tie(m_resize_w, m_resize_h) =
+            edit::resize_dimensions(m_resize_base_w, m_resize_base_h, m_resize_w, true, m_resize_h, true);
+    }
+    sync_resize_dialog();
+}
+
+void AppController::confirm_resize() {
+    auto* pane = find_pane(m_resize_pane_id);
+    close_resize_dialog();
+    if (!pane || !pane->doc)
+        return;
+    if (m_resize_w == m_resize_base_w && m_resize_h == m_resize_base_h)
+        return;
+
+    edit_history(*pane).push(edit::ResizeEdit{m_resize_w, m_resize_h, m_resize_method});
     refresh_edited_pixels(*pane, /*use_base_cache=*/false);
 }
 

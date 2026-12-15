@@ -59,6 +59,7 @@ inline constexpr std::string_view kSTORE_KEY_SYNC_SPLIT_VIEW       = "sync_split
 inline constexpr std::string_view kSTORE_KEY_REVERSE_PANORAMA_PITCH = "reverse_panorama_pitch";
 inline constexpr std::string_view kSTORE_KEY_EDIT_PANEL_POS        = "edit_panel_pos";
 inline constexpr std::string_view kSTORE_KEY_CONFIRM_BEFORE_DELETE = "confirm_before_delete";
+inline constexpr std::string_view kSTORE_KEY_RESIZE_METHOD         = "resize_method";
 
 class Store {
 public:
