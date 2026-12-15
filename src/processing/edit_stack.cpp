@@ -10,6 +10,7 @@
 #include <string>
 
 #include "config.hpp"
+#include "util/image_limits.hpp"
 
 namespace biv::edit {
 namespace {
@@ -23,7 +24,7 @@ constexpr float kMAX_CHROMA       = 135.0f;
 constexpr float kLAB_L_MAX        = 100.0f;
 constexpr float kDEG_FULL         = 360.0f;
 constexpr float kHUE_SECTORS      = 6.0f;
-constexpr float kVIBRANCE_GAIN    = 1.4f;
+constexpr float kVIBRANCE_CURVE   = 2.0f;
 constexpr float kLUMA_R           = 0.2126f;
 constexpr float kLUMA_G           = 0.7152f;
 constexpr float kLUMA_B           = 0.0722f;
@@ -480,9 +481,7 @@ colors::RgbaBuffer apply_vibrance(const colors::RgbaBuffer& src, const VibranceE
 
             const float mx   = std::max({r, g, b});
             const float mn   = std::min({r, g, b});
-            const float avg  = (r + g + b) / 3.0f;
-            const float cur  = mx - mn;
-            const float luma = kLUMA_R * r + kLUMA_G * g + kLUMA_B * b;
+            const float s    = mx > kEPS ? (mx - mn) / mx : 0.0f;
 
             // Gentle skin-tone attenuation for positive vibrance on warm red/orange hues.
             float skin_guard = 1.0f;
@@ -491,14 +490,20 @@ colors::RgbaBuffer apply_vibrance(const colors::RgbaBuffer& src, const VibranceE
                 skin_guard       = 1.0f - 0.35f * warm;
             }
 
-            const float vib_amt = vib * (1.0f - cur) * skin_guard;
-            if (std::abs(vib_amt) > kEPS) {
-                r = clamp01(r + (r - avg) * vib_amt * kVIBRANCE_GAIN);
-                g = clamp01(g + (g - avg) * vib_amt * kVIBRANCE_GAIN);
-                b = clamp01(b + (b - avg) * vib_amt * kVIBRANCE_GAIN);
+            // Boosts mostly the muted colors, cuts mostly the vivid ones; scaling
+            // toward the brightest channel keeps every channel in range.
+            if (s > kEPS && std::abs(vib) > kEPS) {
+                const float s_new = vib > 0.0f
+                    ? 1.0f - std::pow(1.0f - s, 1.0f + kVIBRANCE_CURVE * vib * skin_guard)
+                    : s * (1.0f + vib * s);
+                const float k = s_new / s;
+                r             = mx + (r - mx) * k;
+                g             = mx + (g - mx) * k;
+                b             = mx + (b - mx) * k;
             }
 
             if (std::abs(sat) > kEPS) {
+                const float luma     = kLUMA_R * r + kLUMA_G * g + kLUMA_B * b;
                 const float s_factor = 1.0f + sat;
                 r                    = clamp01(luma + (r - luma) * s_factor);
                 g                    = clamp01(luma + (g - luma) * s_factor);
@@ -511,6 +516,206 @@ colors::RgbaBuffer apply_vibrance(const colors::RgbaBuffer& src, const VibranceE
             out[idx + 3] = in[idx + 3];
         }
     });
+    return dst;
+}
+
+
+struct ResizeKernel {
+    float support = 2.0f;
+    float b       = 0.0f;
+    float c       = 0.5f;
+    bool linear   = false;
+};
+
+ResizeKernel resize_kernel(ResizeMethod method) noexcept {
+    switch (method) {
+        case ResizeMethod::BicubicSmoother: return {2.0f, 1.0f, 0.0f, false};
+        case ResizeMethod::Bicubic: return {2.0f, 1.0f / 3.0f, 1.0f / 3.0f, false};
+        case ResizeMethod::Bilinear: return {1.0f, 0.0f, 0.0f, true};
+        case ResizeMethod::BicubicSharper:
+        case ResizeMethod::Nearest: break;
+    }
+    return {2.0f, 0.0f, 0.5f, false};
+}
+
+float resize_weight(const ResizeKernel& k, float x) noexcept {
+    x = std::abs(x);
+    if (k.linear)
+        return x < 1.0f ? 1.0f - x : 0.0f;
+    const float x2 = x * x;
+    const float x3 = x2 * x;
+    if (x < 1.0f)
+        return ((12.0f - 9.0f * k.b - 6.0f * k.c) * x3 + (-18.0f + 12.0f * k.b + 6.0f * k.c) * x2 +
+                   (6.0f - 2.0f * k.b)) / 6.0f;
+    if (x < 2.0f)
+        return ((-k.b - 6.0f * k.c) * x3 + (6.0f * k.b + 30.0f * k.c) * x2 + (-12.0f * k.b - 48.0f * k.c) * x +
+                   (8.0f * k.b + 24.0f * k.c)) / 6.0f;
+    return 0.0f;
+}
+
+struct AxisTaps {
+    int in_len = 0;
+    int stride = 0;
+    std::vector<int> first;
+    std::vector<int> count;
+    std::vector<float> weights;
+};
+
+// The kernel widens when shrinking so every source pixel contributes.
+AxisTaps build_axis_taps(int in_len, int out_len, const ResizeKernel& k) {
+    AxisTaps t;
+    t.in_len            = in_len;
+    const float scale   = static_cast<float>(in_len) / static_cast<float>(out_len);
+    const float stretch = std::max(scale, 1.0f);
+    const float reach   = k.support * stretch;
+    t.stride            = static_cast<int>(std::ceil(2.0f * reach)) + 2;
+    t.first.resize(static_cast<std::size_t>(out_len));
+    t.count.resize(static_cast<std::size_t>(out_len));
+    t.weights.assign(static_cast<std::size_t>(out_len) * static_cast<std::size_t>(t.stride), 0.0f);
+
+    for (int o = 0; o < out_len; ++o) {
+        const float center = (static_cast<float>(o) + 0.5f) * scale;
+        const int first    = static_cast<int>(std::ceil(center - reach - 0.5f));
+        float* w           = &t.weights[static_cast<std::size_t>(o) * static_cast<std::size_t>(t.stride)];
+        int n              = 0;
+        float total        = 0.0f;
+        for (; n < t.stride; ++n) {
+            const float d = (static_cast<float>(first + n) + 0.5f - center) / stretch;
+            if (d > k.support)
+                break;
+            w[n] = resize_weight(k, d);
+            total += w[n];
+        }
+        if (std::abs(total) > kEPS) {
+            for (int i = 0; i < n; ++i)
+                w[i] /= total;
+        }
+        t.first[static_cast<std::size_t>(o)] = first;
+        t.count[static_cast<std::size_t>(o)] = n;
+    }
+    return t;
+}
+
+using Px4 = std::array<float, 4>;
+
+// One separable pass over premultiplied pixels.
+template <class Load, class Store>
+void resample_pass(bool horizontal, int out_w, int out_h, const AxisTaps& taps, Load load, Store store) {
+    const std::size_t total = static_cast<std::size_t>(out_w) * static_cast<std::size_t>(out_h);
+    colors::parallel_for(static_cast<std::size_t>(out_h), total, [&](std::size_t y0, std::size_t y1) {
+        for (std::size_t yy = y0; yy < y1; ++yy) {
+            const int y = static_cast<int>(yy);
+            for (int x = 0; x < out_w; ++x) {
+                const auto o     = static_cast<std::size_t>(horizontal ? x : y);
+                const int first  = taps.first[o];
+                const int n      = taps.count[o];
+                const float* w   = &taps.weights[o * static_cast<std::size_t>(taps.stride)];
+                Px4 acc{};
+                for (int i = 0; i < n; ++i) {
+                    const int idx = std::clamp(first + i, 0, taps.in_len - 1);
+                    const Px4 v   = horizontal ? load(idx, y) : load(x, idx);
+                    for (int c = 0; c < 4; ++c)
+                        acc[static_cast<std::size_t>(c)] += w[i] * v[static_cast<std::size_t>(c)];
+                }
+                store(x, y, acc);
+            }
+        }
+    });
+}
+
+colors::RgbaBuffer resize_nearest(const colors::RgbaBuffer& src, int out_w, int out_h) {
+    colors::RgbaBuffer dst;
+    dst.width      = out_w;
+    dst.height     = out_h;
+    dst.downscaled = src.downscaled;
+    dst.pixels.resize(dst.pixel_count() * kBYTES_PER_PIXEL);
+    const float sx = static_cast<float>(src.width) / static_cast<float>(out_w);
+    const float sy = static_cast<float>(src.height) / static_cast<float>(out_h);
+    colors::parallel_for(static_cast<std::size_t>(out_h), dst.pixel_count(), [&](std::size_t y0, std::size_t y1) {
+        for (std::size_t y = y0; y < y1; ++y) {
+            const int src_y = std::clamp(static_cast<int>((static_cast<float>(y) + 0.5f) * sy), 0, src.height - 1);
+            for (int x = 0; x < out_w; ++x) {
+                const int src_x = std::clamp(static_cast<int>((static_cast<float>(x) + 0.5f) * sx), 0, src.width - 1);
+                std::memcpy(&dst.pixels[(y * static_cast<std::size_t>(out_w) + static_cast<std::size_t>(x)) * kBYTES_PER_PIXEL],
+                    &src.pixels[(static_cast<std::size_t>(src_y) * static_cast<std::size_t>(src.width) +
+                                    static_cast<std::size_t>(src_x)) * kBYTES_PER_PIXEL],
+                    kBYTES_PER_PIXEL);
+            }
+        }
+    });
+    return dst;
+}
+
+colors::RgbaBuffer apply_resize(const colors::RgbaBuffer& src, const ResizeEdit& e) {
+    if (e.is_identity() || !src.valid() || !rgba_byte_size(e.width, e.height))
+        return src;
+    if (e.width == src.width && e.height == src.height)
+        return src;
+    if (e.method == ResizeMethod::Nearest)
+        return resize_nearest(src, e.width, e.height);
+
+    const ResizeKernel kernel = resize_kernel(e.method);
+    const bool do_h           = e.width != src.width;
+    const bool do_v           = e.height != src.height;
+
+    colors::RgbaBuffer dst;
+    dst.width      = e.width;
+    dst.height     = e.height;
+    dst.downscaled = src.downscaled;
+    dst.pixels.resize(dst.pixel_count() * kBYTES_PER_PIXEL);
+
+    const std::uint8_t* in = src.pixels.data();
+    const auto load_u8     = [&](int x, int y) -> Px4 {
+        const std::size_t idx = (static_cast<std::size_t>(y) * static_cast<std::size_t>(src.width) +
+                                    static_cast<std::size_t>(x)) * kBYTES_PER_PIXEL;
+        const float a = in[idx + 3] / kU8_MAX_F;
+        return {in[idx] / kU8_MAX_F * a, in[idx + 1] / kU8_MAX_F * a, in[idx + 2] / kU8_MAX_F * a, a};
+    };
+    std::uint8_t* out      = dst.pixels.data();
+    const auto store_u8 = [&](int x, int y, const Px4& v) {
+        const std::size_t idx = (static_cast<std::size_t>(y) * static_cast<std::size_t>(dst.width) +
+                                    static_cast<std::size_t>(x)) * kBYTES_PER_PIXEL;
+        const float a = clamp01(v[3]);
+        const float inv = a > kEPS ? 1.0f / a : 0.0f;
+        out[idx]     = float_to_u8(v[0] * inv);
+        out[idx + 1] = float_to_u8(v[1] * inv);
+        out[idx + 2] = float_to_u8(v[2] * inv);
+        out[idx + 3] = float_to_u8(a);
+    };
+
+    if (do_h != do_v) {
+        const AxisTaps taps = do_h ? build_axis_taps(src.width, e.width, kernel)
+                                   : build_axis_taps(src.height, e.height, kernel);
+        resample_pass(do_h, e.width, e.height, taps, load_u8, store_u8);
+        return dst;
+    }
+
+    const AxisTaps taps_x = build_axis_taps(src.width, e.width, kernel);
+    const AxisTaps taps_y = build_axis_taps(src.height, e.height, kernel);
+
+    // The pass order that keeps the intermediate image smaller.
+    const bool horizontal_first = static_cast<std::size_t>(e.width) * static_cast<std::size_t>(src.height) <=
+                                  static_cast<std::size_t>(src.width) * static_cast<std::size_t>(e.height);
+    const int mid_w = horizontal_first ? e.width : src.width;
+    const int mid_h = horizontal_first ? src.height : e.height;
+
+    constexpr float kU16_MAX_F = 65535.0f;
+    std::vector<std::uint16_t> mid(static_cast<std::size_t>(mid_w) * static_cast<std::size_t>(mid_h) * 4);
+    const auto store_mid = [&](int x, int y, const Px4& v) {
+        const std::size_t idx = (static_cast<std::size_t>(y) * static_cast<std::size_t>(mid_w) +
+                                    static_cast<std::size_t>(x)) * 4;
+        for (std::size_t c = 0; c < 4; ++c)
+            mid[idx + c] = static_cast<std::uint16_t>(std::lround(clamp01(v[c]) * kU16_MAX_F));
+    };
+    const auto load_mid = [&](int x, int y) -> Px4 {
+        const std::size_t idx = (static_cast<std::size_t>(y) * static_cast<std::size_t>(mid_w) +
+                                    static_cast<std::size_t>(x)) * 4;
+        return {mid[idx] / kU16_MAX_F, mid[idx + 1] / kU16_MAX_F, mid[idx + 2] / kU16_MAX_F,
+            mid[idx + 3] / kU16_MAX_F};
+    };
+
+    resample_pass(horizontal_first, mid_w, mid_h, horizontal_first ? taps_x : taps_y, load_u8, store_mid);
+    resample_pass(!horizontal_first, e.width, e.height, horizontal_first ? taps_y : taps_x, load_mid, store_u8);
     return dst;
 }
 
@@ -584,6 +789,10 @@ bool VibranceEdit::is_identity() const noexcept {
     return std::abs(vibrance) <= kEPS && std::abs(saturation) <= kEPS;
 }
 
+bool ResizeEdit::is_identity() const noexcept {
+    return width <= 0 || height <= 0;
+}
+
 bool is_identity(const EditAction& action) noexcept {
     return std::visit([](const auto& a) { return a.is_identity(); }, action);
 }
@@ -600,6 +809,35 @@ CropRect crop_rect(int width, int height, const CropEdit& e) noexcept {
     return {x0, y0, x1 - x0, y1 - y0};
 }
 
+std::pair<int, int> resize_dimensions(
+    int base_w, int base_h, int value, bool set_width, int other, bool keep_aspect) noexcept {
+    const auto clamp_side = [](long long v) {
+        return static_cast<int>(std::clamp<long long>(v, 1, kMAX_IMAGE_DIMENSION));
+    };
+    int w = clamp_side(set_width ? value : other);
+    int h = clamp_side(set_width ? other : value);
+    if (keep_aspect && base_w > 0 && base_h > 0) {
+        if (set_width)
+            h = clamp_side(std::llround(static_cast<double>(w) * base_h / base_w));
+        else
+            w = clamp_side(std::llround(static_cast<double>(h) * base_w / base_h));
+    }
+
+    const auto pixels = static_cast<unsigned long long>(w) * static_cast<unsigned long long>(h);
+    if (pixels > kMAX_IMAGE_PIXELS) {
+        if (keep_aspect) {
+            const double k = std::sqrt(static_cast<double>(kMAX_IMAGE_PIXELS) / static_cast<double>(pixels));
+            w              = std::max(1, static_cast<int>(std::floor(w * k)));
+            h              = std::max(1, static_cast<int>(std::floor(h * k)));
+        } else if (set_width) {
+            w = std::max(1, static_cast<int>(kMAX_IMAGE_PIXELS / static_cast<std::size_t>(h)));
+        } else {
+            h = std::max(1, static_cast<int>(kMAX_IMAGE_PIXELS / static_cast<std::size_t>(w)));
+        }
+    }
+    return {w, h};
+}
+
 std::pair<int, int> edited_dimensions(
     int width, int height,
     const std::vector<EditAction>& actions,
@@ -611,6 +849,9 @@ std::pair<int, int> edited_dimensions(
             const CropRect rect = crop_rect(width, height, *crop);
             width               = rect.w;
             height              = rect.h;
+        } else if (const auto* resize = std::get_if<ResizeEdit>(&action); resize && !resize->is_identity()) {
+            width  = resize->width;
+            height = resize->height;
         }
     };
     for (const auto& action : actions)
@@ -868,6 +1109,8 @@ colors::RgbaBuffer apply_edit_action(const colors::RgbaBuffer& src, const EditAc
                 return dst;
             } else if constexpr (std::is_same_v<T, ColorBalanceEdit>) {
                 return apply_color_balance(src, a);
+            } else if constexpr (std::is_same_v<T, ResizeEdit>) {
+                return apply_resize(src, a);
             } else {
                 return apply_vibrance(src, a);
             }

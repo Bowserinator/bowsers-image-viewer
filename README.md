@@ -27,7 +27,7 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - Recursive search
 - Shuffle asnd slideshow
 - Can read Clip Studio Paint (csp), Krita (kra) and OpenRaster (ora) files
-- Non-destructive image editing (crop, brightness/contrast, HSV, curves, levels, color balance, vibrance) with undo/redo and Save As format conversion
+- Non-destructive image editing (crop, brightness/contrast, HSV, curves, levels, color balance, vibrance, resize) with undo/redo and Save As format conversion
 
 ## Features (For Nerds)
 

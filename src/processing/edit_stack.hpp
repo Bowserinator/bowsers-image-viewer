@@ -118,6 +118,23 @@ struct VibranceEdit {
     bool operator==(const VibranceEdit&) const = default;
 };
 
+enum class ResizeMethod {
+    BicubicSmoother,
+    BicubicSharper,
+    Bicubic,
+    Bilinear,
+    Nearest,
+};
+
+struct ResizeEdit {
+    int width           = 0;
+    int height          = 0;
+    ResizeMethod method = ResizeMethod::BicubicSmoother;
+
+    [[nodiscard]] bool is_identity() const noexcept;
+    bool operator==(const ResizeEdit&) const = default;
+};
+
 using EditAction = std::variant<
     CropEdit,
     BrightnessContrastEdit,
@@ -125,10 +142,17 @@ using EditAction = std::variant<
     CurvesEdit,
     LevelsEdit,
     ColorBalanceEdit,
-    VibranceEdit>;
+    VibranceEdit,
+    ResizeEdit>;
 
 [[nodiscard]] bool is_identity(const EditAction& action) noexcept;
 [[nodiscard]] CropRect crop_rect(int width, int height, const CropEdit& crop) noexcept;
+
+// Size after changing one side of a resize, optionally keeping the aspect ratio
+// of `base_w` x `base_h`. Always within the supported image size limits.
+[[nodiscard]] std::pair<int, int> resize_dimensions(
+    int base_w, int base_h, int value, bool set_width, int other, bool keep_aspect) noexcept;
+
 [[nodiscard]] std::pair<int, int> edited_dimensions(
     int width, int height,
     const std::vector<EditAction>& actions,

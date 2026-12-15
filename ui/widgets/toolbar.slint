@@ -6,7 +6,7 @@ import { Icons } from "../icons.slint";
 import { Tooltip } from "tooltip.slint";
 import { DropdownRow, DropdownFrame } from "dropdown_menu.slint";
 
-component ToolbarIconButton inherits Rectangle {
+export component ToolbarIconButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> active: false;
     in property <string> tooltip-text: "";
@@ -100,6 +100,7 @@ export component Toolbar inherits Rectangle {
     callback open-clicked <=> open-btn.clicked;
     callback save-as-clicked();
     callback edit-tool-selected(EditTool);
+    callback resize-clicked();
     callback panorama-selected(PanoramaMode);
     callback filter-favorites-clicked();
     callback copy-clicked();
@@ -280,6 +281,11 @@ export component Toolbar inherits Rectangle {
                 icon: Icons.dew-point-filled;
                 label: @tr("Vibrance / Saturation");
                 clicked => { edit-popup.close(); root.edit-tool-selected(EditTool.vibrance); }
+            }
+            DropdownRow {
+                icon: Icons.scale;
+                label: @tr("Resize");
+                clicked => { edit-popup.close(); root.resize-clicked(); }
             }
         }
     }

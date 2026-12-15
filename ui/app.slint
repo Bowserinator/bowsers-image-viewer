@@ -13,6 +13,7 @@ import {
     PanoramaMode,
     EditTool,
     EditColorSpace,
+    ResizeMethod,
 } from "theme.slint";
 import { Palette as WidgetPalette } from "std-widgets.slint";
 import { Strings } from "strings.slint";
@@ -32,6 +33,7 @@ import { ToastHost, ToastEntry } from "widgets/toast.slint";
 import { TooltipLayer } from "widgets/tooltip_layer.slint";
 import { AdvancedSettingsModal } from "widgets/advanced_settings_modal.slint";
 import { ConfirmDiscardModal, ConfirmDeleteModal } from "widgets/confirm_modal.slint";
+import { ResizeModal } from "widgets/resize_modal.slint";
 
 export {
     ThumbEntry,
@@ -55,6 +57,7 @@ export {
     PanoramaMode,
     EditTool,
     EditColorSpace,
+    ResizeMethod,
     ChannelMode,
 }
 
@@ -128,6 +131,11 @@ export component AppWindow inherits Window {
     in-out property <bool> confirm-before-delete: true;
     in-out property <bool> advanced-settings-open: false;
     in-out property <bool> delete-confirm-open: false;
+    in-out property <bool> resize-open: false;
+    in property <float> resize-width: 1;
+    in property <float> resize-height: 1;
+    in property <bool> resize-linked: true;
+    in-out property <ResizeMethod> resize-method: ResizeMethod.bicubic-smoother;
     in-out property <PanoramaMode> panorama-mode: PanoramaMode.disabled;
     in property <bool> panorama-enabled: false;
     in property <bool> is-fullscreen: false;
@@ -321,6 +329,13 @@ export component AppWindow inherits Window {
     callback request-filter-params-committed();
     callback request-filter-params-reset();
     callback request-edit-tool-selected(EditTool);
+    callback request-resize-open();
+    callback request-resize-width-committed(float);
+    callback request-resize-height-committed(float);
+    callback request-resize-link-toggled();
+    callback request-resize-method-changed(ResizeMethod);
+    callback request-resize-confirmed();
+    callback request-resize-cancelled();
     callback request-edit-params-changed();
     callback request-edit-panel-committed();
     callback request-edit-reset();
@@ -370,6 +385,7 @@ export component AppWindow inherits Window {
 
     changed delete-confirm-open => { if (!root.delete-confirm-open) { key-scope.focus(); } }
     changed discard-confirm-open => { if (!root.discard-confirm-open) { key-scope.focus(); } }
+    changed resize-open => { if (!root.resize-open) { key-scope.focus(); } }
     changed advanced-settings-open => { if (!root.advanced-settings-open) { key-scope.focus(); } }
 
     forward-focus: key-scope;
@@ -380,7 +396,7 @@ export component AppWindow inherits Window {
                 root.shift-held = true;
             }
             if (event.text == Key.Escape) { root.request-escape(); return accept; }
-            if (root.discard-confirm-open || root.advanced-settings-open || root.delete-confirm-open) { return accept; }
+            if (root.discard-confirm-open || root.advanced-settings-open || root.delete-confirm-open || root.resize-open) { return accept; }
             if (event.text == Key.Delete) { root.request-delete(); return accept; }
             if (event.text == Key.Return && root.active-edit-tool == EditTool.crop && root.edit-can-apply) {
                 root.request-edit-apply();
@@ -521,6 +537,7 @@ export component AppWindow inherits Window {
                 open-clicked => { root.request-open(); }
                 save-as-clicked => { root.request-save-as(); }
                 edit-tool-selected(t) => { root.request-edit-tool-selected(t); }
+                resize-clicked => { root.request-resize-open(); }
                 panorama-selected(m) => { root.request-panorama-changed(m); }
                 filter-favorites-clicked => {
                     root.filter-favorites = !root.filter-favorites;
@@ -891,6 +908,26 @@ export component AppWindow inherits Window {
         file-name: root.current-filename;
         confirmed => { root.request-delete-confirmed(); }
         cancelled => { root.request-delete-cancelled(); }
+    }
+
+    if root.resize-open: ResizeModal {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        width-px: root.resize-width;
+        height-px: root.resize-height;
+        linked: root.resize-linked;
+        method: root.resize-method;
+        width-committed(v) => { root.request-resize-width-committed(v); }
+        height-committed(v) => { root.request-resize-height-committed(v); }
+        link-toggled => { root.request-resize-link-toggled(); }
+        method-selected(m) => {
+            root.resize-method = m;
+            root.request-resize-method-changed(m);
+        }
+        confirmed => { root.request-resize-confirmed(); }
+        cancelled => { root.request-resize-cancelled(); }
     }
 
     ToastHost {
