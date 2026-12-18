@@ -2,19 +2,58 @@
 // Reusable dropdown popup row and container shared by toolbar menus.
 
 import { Palette, Metrics } from "../theme.slint";
+import { TooltipBox } from "tooltip_box.slint";
+
+// Hint for a disabled row, drawn by the enclosing DropdownFrame so it paints
+// above the rows below it.
+global DropdownHint {
+    in-out property <string> text: "";
+    in-out property <length> anchor-y: 0px;
+    in-out property <length> anchor-height: 0px;
+    in-out property <bool> visible: false;
+}
 
 export component DropdownRow inherits Rectangle {
     in property <image> icon;
     in property <bool> show-icon: true;
     in property <string> label;
+    in property <bool> enabled: true;
+    // Hint shown while hovering a disabled row.
+    in property <string> tooltip-text;
     callback clicked();
 
+    property <bool> hovered-disabled: !root.enabled && touch.has-hover;
+    property <bool> hint-shown: false;
+
     height: 26px;
-    background: touch.has-hover ? Palette.bg-active.with-alpha(0.12) : transparent;
+    background: root.enabled && touch.has-hover ? Palette.bg-active.with-alpha(0.12) : transparent;
+
+    changed hovered-disabled => {
+        if (!root.hovered-disabled) {
+            root.hint-shown = false;
+            DropdownHint.visible = false;
+        }
+    }
 
     touch := TouchArea {
-        clicked => { root.clicked(); }
-        mouse-cursor: pointer;
+        clicked => {
+            if (root.enabled) {
+                root.clicked();
+            }
+        }
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+    }
+
+    Timer {
+        interval: 500ms;
+        running: root.hovered-disabled && !root.hint-shown && root.tooltip-text != "";
+        triggered => {
+            root.hint-shown = true;
+            DropdownHint.text = root.tooltip-text;
+            DropdownHint.anchor-y = root.absolute-position.y;
+            DropdownHint.anchor-height = root.height;
+            DropdownHint.visible = true;
+        }
     }
 
     HorizontalLayout {
@@ -28,14 +67,14 @@ export component DropdownRow inherits Rectangle {
                 source: root.icon;
                 width: Metrics.icon-size;
                 height: Metrics.icon-size;
-                colorize: Palette.fg-primary;
+                colorize: root.enabled ? Palette.fg-primary : Palette.fg-disabled;
                 visible: root.show-icon;
             }
         }
 
         Text {
             text: root.label;
-            color: Palette.fg-primary;
+            color: root.enabled ? Palette.fg-primary : Palette.fg-disabled;
             font-size: Metrics.font-size-md;
             vertical-alignment: center;
         }
@@ -47,8 +86,16 @@ export component DropdownFrame inherits Rectangle {
     border-width: Metrics.border-width;
     border-color: Palette.border;
 
+    init => { DropdownHint.visible = false; }
+
     VerticalLayout {
         padding: Metrics.border-width;
         @children
+    }
+
+    if DropdownHint.visible : TooltipBox {
+        text: DropdownHint.text;
+        x: Metrics.spacing-sm;
+        y: DropdownHint.anchor-y - root.absolute-position.y + DropdownHint.anchor-height + Metrics.spacing-xs;
     }
 }

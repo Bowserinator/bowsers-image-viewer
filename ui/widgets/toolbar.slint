@@ -76,6 +76,9 @@ export component Toolbar inherits Rectangle {
     in property <bool> show-tabs: true;
     in property <bool> remember-zoom: false;
     in property <bool> hot-reload: false;
+    in property <bool> always-on-top: false;
+    in property <bool> always-on-top-available: true;
+    in property <string> always-on-top-platform: "";
     in property <bool> sync-split-view: false;
     in property <bool> show-hover-info: false;
 
@@ -114,6 +117,7 @@ export component Toolbar inherits Rectangle {
     callback show-tabs-toggled();
     callback remember-zoom-toggled();
     callback hot-reload-toggled();
+    callback always-on-top-toggled();
     callback sync-split-view-toggled();
     callback bg-color-changed();
     callback interpolation-changed();
@@ -210,6 +214,14 @@ export component Toolbar inherits Rectangle {
                 show-icon: root.hot-reload;
                 label: @tr("Hot reload");
                 clicked => { root.hot-reload-toggled(); }
+            }
+            DropdownRow {
+                icon: Icons.checkmark;
+                show-icon: root.always-on-top;
+                label: @tr("Always on top");
+                enabled: root.always-on-top-available;
+                tooltip-text: @tr("Unavailable on {}", root.always-on-top-platform);
+                clicked => { root.always-on-top-toggled(); }
             }
             DropdownRow {
                 icon: Icons.checkmark;

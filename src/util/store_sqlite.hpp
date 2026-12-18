@@ -13,8 +13,8 @@
 // unchanged against the new backend.
 //
 // The database is opened once in the constructor and kept open for the
-// life of the store (WAL journal mode, so a crash mid-save can't corrupt
-// previously-committed data).
+// life of the store (rollback journal with full sync, so a crash mid-save
+// can't corrupt previously-committed data).
 
 #include <filesystem>
 #include <map>

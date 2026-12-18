@@ -14,6 +14,11 @@ constexpr int kINITIAL_SETTLE_TICKS = 4;
 constexpr float kMAX_CLI_WIDTH      = 3840.0f;
 constexpr float kMAX_CLI_HEIGHT     = 2160.0f;
 
+// Offset from a window's top-left into its title bar, used to check that a
+// saved position still leaves the window reachable.
+constexpr int kTITLE_PROBE_X = 64;
+constexpr int kTITLE_PROBE_Y = 16;
+
 }  // namespace
 
 WindowStateController::WindowStateController(slint::Window& window, WindowBounds bounds)
@@ -84,7 +89,9 @@ void WindowStateController::load_from_store(const Store& store) {
             have_y    = true;
         }
     }
-    m_has_saved_pos = have_x && have_y;
+    m_has_saved_pos = have_x && have_y && platform::point_on_screen_px(
+                                              static_cast<long>(m_saved_x) + kTITLE_PROBE_X,
+                                              static_cast<long>(m_saved_y) + kTITLE_PROBE_Y);
 
     if (auto v = store.get(kSTORE_KEY_WINDOW_MAXIMIZED)) {
         if (auto b = butil::str_to<bool>(*v))
@@ -179,7 +186,7 @@ bool WindowStateController::tick() {
     const bool changed   = maximized != m_last_maximized;
     m_last_maximized     = maximized;
     m_saved_maximized    = maximized;
-    if (!maximized)
+    if (!maximized && !m_window.is_minimized())
         record_live_geometry();
     return changed;
 }

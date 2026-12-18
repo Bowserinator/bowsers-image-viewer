@@ -5,10 +5,12 @@
 // them regardless of which button the hover came from. Purely visual: no
 // TouchArea anywhere in this subtree, so it never intercepts pointer events
 // — clicks pass straight through to whatever is underneath.
-import { Palette, Metrics } from "../theme.slint";
+import { Metrics } from "../theme.slint";
+import { TooltipBox } from "tooltip_box.slint";
 import { TooltipState } from "tooltip_state.slint";
 
-export component TooltipLayer inherits Rectangle {
+export component TooltipLayer inherits TooltipBox {
+    text: TooltipState.text;
     visible: TooltipState.visible && TooltipState.text != "";
     x: TooltipState.align-end
         ? TooltipState.anchor-x + TooltipState.anchor-width - self.width
@@ -16,18 +18,4 @@ export component TooltipLayer inherits Rectangle {
     y: TooltipState.above
         ? TooltipState.anchor-y - self.height - Metrics.spacing-xs
         : TooltipState.anchor-y + TooltipState.anchor-height + Metrics.spacing-xs;
-    width: label.preferred-width + 2 * Metrics.spacing-sm;
-    height: label.preferred-height + 2 * Metrics.spacing-xs;
-    background: Palette.bg-panel-alt;
-    border-width: Metrics.border-width;
-    border-color: Palette.border;
-    border-radius: 3px;
-
-    label := Text {
-        x: Metrics.spacing-sm;
-        y: Metrics.spacing-xs;
-        text: TooltipState.text;
-        color: Palette.fg-primary;
-        font-size: Metrics.font-size-sm;
-    }
 }

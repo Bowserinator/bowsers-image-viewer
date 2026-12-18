@@ -110,8 +110,8 @@ export component AppWindow inherits Window {
 
     in-out property <ChannelMode> channel-mode: ChannelMode.rgb;
     in-out property <bool> heatmap-enabled: false;
-    in-out property <bool> sidebar-visible: true;
-    in-out property <bool> thumbstrip-visible: true;
+    in-out property <bool> sidebar-visible: false;
+    in-out property <bool> thumbstrip-visible: false;
     in-out property <SortOption> sort-option: SortOption.name;
     in-out property <bool> sort-descending: false;
     in-out property <SidebarTab> sidebar-active-tab: SidebarTab.metadata;
@@ -124,6 +124,8 @@ export component AppWindow inherits Window {
     in-out property <bool> find-files-recursively: false;
     in-out property <bool> only-images: false;
     in-out property <bool> hot-reload: true;
+    in property <bool> always-on-top-available: true;
+    in property <string> always-on-top-platform: "";
     in-out property <bool> load-art-files: true;
     in-out property <bool> show-tabs: true;
     in-out property <bool> sync-split-view: false;
@@ -532,6 +534,9 @@ export component AppWindow inherits Window {
                 show-hover-info: root.show-hover-info;
                 remember-zoom: root.remember-zoom;
                 hot-reload: root.hot-reload;
+                always-on-top: root.always-on-top;
+                always-on-top-available: root.always-on-top-available;
+                always-on-top-platform: root.always-on-top-platform;
                 show-tabs: root.show-tabs;
                 sync-split-view: root.sync-split-view;
                 open-clicked => { root.request-open(); }
@@ -566,6 +571,7 @@ export component AppWindow inherits Window {
                     root.hot-reload = !root.hot-reload;
                     root.request-hot-reload-changed(root.hot-reload);
                 }
+                always-on-top-toggled => { root.always-on-top = !root.always-on-top; }
                 bg-color-changed => {
                     root.bg-color-mode = root.bg-color-mode == BgColorMode.black ? BgColorMode.white
                         : root.bg-color-mode == BgColorMode.white ? BgColorMode.checkerboard

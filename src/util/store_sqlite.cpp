@@ -16,6 +16,14 @@ constexpr const char* kCREATE_TABLE_SQL = "CREATE TABLE IF NOT EXISTS kv ("
                                           "  value TEXT NOT NULL"
                                           ");";
 
+// A single self-contained file with no side files, which are easy to leave
+// stale or lock on Windows. Full sync keeps a crash mid-save from corrupting
+// the file.
+void configure_connection(sqlite3* db) {
+    sqlite3_exec(db, "PRAGMA journal_mode=DELETE;", nullptr, nullptr, nullptr);
+    sqlite3_exec(db, "PRAGMA synchronous=FULL;", nullptr, nullptr, nullptr);
+}
+
 }  // namespace
 
 SQLiteStore::SQLiteStore(std::filesystem::path path) : m_path(std::move(path)) {
@@ -44,11 +52,7 @@ void SQLiteStore::open_db() {
         return;
     }
 
-    // Config is a small, single-writer local file: WAL means a crash mid-save
-    // can't corrupt data that was already committed, and NORMAL sync is
-    // plenty safe for settings that aren't relied on to survive a power loss.
-    sqlite3_exec(m_db, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
-    sqlite3_exec(m_db, "PRAGMA synchronous=NORMAL;", nullptr, nullptr, nullptr);
+    configure_connection(m_db);
 
     // A file can pass sqlite3_open() (which mostly just validates the
     // header) while its data pages are corrupted -- e.g. a crash that
@@ -100,6 +104,14 @@ void SQLiteStore::recover_from_corruption() {
     butil::log.error(
         "SQLiteStore: backed up corrupted '{}' to '{}', starting fresh", path_to_utf8(m_path), path_to_utf8(backup_path));
 
+    // Journal files left from the corrupted database must not be replayed
+    // into the fresh one.
+    for (const char* suffix : {"-wal", "-shm", "-journal"}) {
+        auto sidecar = m_path;
+        sidecar += suffix;
+        std::filesystem::remove(sidecar, ec);
+    }
+
     if (sqlite3_open(path_to_utf8(m_path).c_str(), &m_db) != SQLITE_OK) {
         butil::log.error("SQLiteStore: failed to create replacement db '{}': {}", path_to_utf8(m_path),
             m_db ? sqlite3_errmsg(m_db) : "unknown error");
@@ -109,8 +121,7 @@ void SQLiteStore::recover_from_corruption() {
         }
         return;
     }
-    sqlite3_exec(m_db, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
-    sqlite3_exec(m_db, "PRAGMA synchronous=NORMAL;", nullptr, nullptr, nullptr);
+    configure_connection(m_db);
 
     char* err = nullptr;
     if (sqlite3_exec(m_db, kCREATE_TABLE_SQL, nullptr, nullptr, &err) != SQLITE_OK) {

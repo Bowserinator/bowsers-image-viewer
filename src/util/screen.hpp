@@ -4,7 +4,8 @@
 //
 // Work-area size in physical pixels. Used to clamp the restored window so
 // it never exceeds the monitor containing the window on Windows, and the
-// primary display on other platforms.
+// primary display on other platforms. Also tells whether a screen point is
+// visible on any monitor.
 //
 //   Windows  SPI_GETWORKAREA (excludes the taskbar)
 //   macOS    CGDisplayPixelsWide/High of the main display
@@ -108,6 +109,19 @@ inline ScreenSize primary_work_area_px() {
     }
     dlclose(lib);
     return out;
+#endif
+}
+
+// True if the point lies on a monitor. Always true where positions can't be
+// checked (non-Windows).
+inline bool point_on_screen_px(long x, long y) {
+#if defined(_WIN32)
+    POINT point{static_cast<LONG>(x), static_cast<LONG>(y)};
+    return MonitorFromPoint(point, MONITOR_DEFAULTTONULL) != nullptr;
+#else
+    (void)x;
+    (void)y;
+    return true;
 #endif
 }
 

@@ -25,6 +25,7 @@
 #include "butil/util.hpp"
 #include "config.hpp"
 #include "filesystem/archive_source.hpp"
+#include "platform/window_features.hpp"
 #include "platform/windows_folder_sort.hpp"
 #include "processing/histogram.hpp"
 #include "processing/hover_info.hpp"
@@ -573,12 +574,6 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
 
     m_store = std::make_unique<SQLiteStore>(default_store_path());
     m_store->load();
-    if (m_store->was_recovered()) {
-        const auto& strings = m_window->global<Strings>();
-        const auto msg      = to_std(strings.invoke_settings_reset_message(
-            slint::SharedString(path_to_utf8(m_store->recovery_backup_path()))));
-        pfd::message(to_std(strings.get_settings_reset_title()), msg, pfd::choice::ok, pfd::icon::warning);
-    }
 
     m_pane_model = std::make_shared<slint::VectorModel<PaneState>>();
     m_window->set_panes(m_pane_model);
@@ -587,6 +582,11 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     sync_pane_layout();
 
     apply_persisted_state();
+
+    if (const auto platform_name = platform::always_on_top_unsupported_platform(); !platform_name.empty()) {
+        m_window->set_always_on_top_available(false);
+        m_window->set_always_on_top_platform(slint::SharedString(platform_name));
+    }
 
     // ---- Drag-and-drop & multi-split callbacks ----
     m_window->on_make_tab_drag_data([](int pane_id, int tab_idx) {
@@ -831,6 +831,13 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     m_window->on_request_sidebar_tab_changed([this](SidebarTab) { persist_state(); });
 
     m_toasts = std::make_unique<ToastQueue>(m_window);
+    if (m_store->was_recovered()) {
+        constexpr int kSettingsResetToastMs = 15000;
+        const auto& strings                 = m_window->global<Strings>();
+        const auto msg                      = to_std(strings.invoke_settings_reset_message(
+            slint::SharedString(path_to_utf8(m_store->recovery_backup_path()))));
+        m_toasts->show(msg, ToastKind::Warning, 0, {}, {}, kSettingsResetToastMs);
+    }
     if (const auto failure = m_gpu->failure())
         report_cpu_fallback(*failure);
     m_window->on_request_rate([this](int stars) { rate_current(stars); });

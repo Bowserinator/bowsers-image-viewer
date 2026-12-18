@@ -1,0 +1,23 @@
+// tooltip_box.slint
+// The visual box shared by every tooltip. Purely visual: no TouchArea, so it
+// never intercepts pointer events. Position it at the call site.
+import { Palette, Metrics } from "../theme.slint";
+
+export component TooltipBox inherits Rectangle {
+    in property <string> text;
+
+    width: label.preferred-width + 2 * Metrics.spacing-sm;
+    height: label.preferred-height + 2 * Metrics.spacing-xs;
+    background: Palette.bg-panel-alt;
+    border-width: Metrics.border-width;
+    border-color: Palette.border;
+    border-radius: 3px;
+
+    label := Text {
+        x: Metrics.spacing-sm;
+        y: Metrics.spacing-xs;
+        text: root.text;
+        color: Palette.fg-primary;
+        font-size: Metrics.font-size-sm;
+    }
+}
