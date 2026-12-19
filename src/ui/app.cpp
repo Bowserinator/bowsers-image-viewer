@@ -1609,7 +1609,13 @@ std::size_t AppController::sibling_at_display(const SplitPane& pane, std::size_t
     return pane.visible[display];
 }
 
+void AppController::clear_loader(bool clear_main) {
+    m_loader.clear(clear_main);
+    m_thumb_submitted.reset();
+}
+
 void AppController::rebuild_visible(SplitPane& pane) {
+    m_thumb_submitted.reset();
     pane.visible.clear();
     if (!pane.dir)
         return;
@@ -1711,7 +1717,7 @@ std::vector<std::string> AppController::pick_media_files() {
 void AppController::invalidate_sibling_caches(SplitPane& pane, bool clear_loader_main) {
     ++pane.folder_gen;
     if (pane.id == m_focused_pane_id) {
-        m_loader.clear(clear_loader_main);
+        clear_loader(clear_loader_main);
         // clear() discards a queued image load, so a load in progress must be reissued.
         pane.reload_pending = pane.ui.image_loading;
         m_thumb_cache.clear();
@@ -1732,6 +1738,7 @@ void AppController::update_thumb_cache_after_directory_change(SplitPane& pane,
         return;
 
     m_loader.invalidate_thumb(changed_key);
+    m_thumb_submitted.reset();
 
     std::unordered_map<std::string, slint::Image> cached_images;
     for (std::size_t i = 0; i < previous_sibling_keys.size() && i < m_thumb_cache.size(); ++i) {
@@ -1978,7 +1985,7 @@ void AppController::open_path_in_pane(SplitPane& pane, const std::filesystem::pa
     auto dir = DirectoryModel::open(path, m_sort_mode, m_sort_descending, !m_only_images, m_load_art_files);
     if (!dir) {
         if (early_seq != 0)
-            m_loader.clear(true);
+            clear_loader(true);
         butil::log.error("Could not open '{}'", path.string());
         const auto name = open_target_name(path);
         show_empty_state(pane, to_std(m_window->global<Strings>().invoke_file_not_found(slint::SharedString(name))));
@@ -1989,7 +1996,7 @@ void AppController::open_path_in_pane(SplitPane& pane, const std::filesystem::pa
 
     if (!dir->target_found()) {
         if (early_seq != 0)
-            m_loader.clear(true);
+            clear_loader(true);
         const auto name = open_target_name(path);
         adopt_directory(pane, std::move(dir),
             to_std(m_window->global<Strings>().invoke_unsupported_file_type(slint::SharedString(name))));
@@ -2032,13 +2039,13 @@ void AppController::adopt_directory(
 
     if (!error.empty()) {
         if (can_reuse_early)
-            m_loader.clear(true);
+            clear_loader(true);
         show_empty_state(pane, error);
         return;
     }
     if (pane.visible.empty()) {
         if (can_reuse_early)
-            m_loader.clear(true);
+            clear_loader(true);
         show_empty_state(pane);
         start_recursive_scan_if_enabled(pane);
         return;
@@ -3897,17 +3904,19 @@ void AppController::drain_loader_results() {
             m_preload_cache.put(std::move(res.key), res.mtime_ticks, std::move(*res.doc));
     }
     auto& focused = focused_pane();
+    const bool strip_active = thumbstrip_active();
     for (auto& res : m_loader.take_thumb_results()) {
-        if (res.folder_gen != focused.folder_gen || !focused.dir)
+        if (!strip_active || res.folder_gen != focused.folder_gen || !focused.dir)
             continue;
-        const auto it = std::ranges::find_if(focused.dir->siblings(), [&](const ImageSource& source) {
-            return source_key(source) == res.source_key;
-        });
-        if (it == focused.dir->siblings().end())
-            continue;
-        if (!thumbstrip_active())
-            continue;
-        const auto index = static_cast<std::size_t>(it - focused.dir->siblings().begin());
+        const auto& sibs = focused.dir->siblings();
+        auto index       = res.index;
+        if (index >= sibs.size() || source_key(sibs[index]) != res.source_key) {
+            const auto it = std::ranges::find_if(
+                sibs, [&](const ImageSource& source) { return source_key(source) == res.source_key; });
+            if (it == sibs.end())
+                continue;
+            index = static_cast<std::size_t>(it - sibs.begin());
+        }
         insert_thumb(index, res.pixels ? to_slint_image(std::move(*res.pixels)) : slint::Image());
     }
     for (auto& res : m_loader.take_meta_results()) {
@@ -4434,6 +4443,7 @@ void AppController::teardown_thumbstrip() {
     m_thumb_lru_pos.clear();
     m_pending_thumb_center.reset();
     m_loader.set_thumb_window(0, 0);
+    m_thumb_submitted.reset();
 }
 
 void AppController::refresh_thumbstrip(bool center, std::optional<std::size_t> prev_sibling) {
@@ -4469,27 +4479,50 @@ void AppController::refresh_thumbstrip(bool center, std::optional<std::size_t> p
         sync_thumb_window();
 }
 
+bool AppController::thumb_model_overlaps(std::size_t lo, std::size_t hi) const {
+    const auto& pane = focused_pane();
+    return m_thumb_model && pane.dir && m_model_gen == pane.folder_gen && m_thumb_model_total == pane.visible.size() &&
+           lo < m_thumb_window_hi && hi > m_thumb_window_lo;
+}
+
 void AppController::rebuild_thumb_model(std::size_t lo, std::size_t hi) {
     const auto& pane = focused_pane();
     hi               = std::min(hi, pane.visible.size());
     lo               = std::min(lo, hi);
 
-    std::vector<ThumbEntry> entries;
-    if (pane.dir) {
-        entries.reserve(hi - lo);
-        const auto cur = pane.dir->current_index();
-        for (std::size_t d = lo; d < hi; ++d) {
-            const auto sib = pane.visible[d];
-            ThumbEntry e;
-            e.name       = slint::SharedString(display_name(pane.dir->siblings()[sib]));
-            e.is_current = (sib == cur);
-            if (sib < m_thumb_cache.size() && m_thumb_cache[sib])
-                e.image = *m_thumb_cache[sib];
-            entries.push_back(std::move(e));
+    auto make_entry = [&](std::size_t d) {
+        const auto sib = pane.visible[d];
+        ThumbEntry e;
+        e.name       = slint::SharedString(display_name(pane.dir->siblings()[sib]));
+        e.is_current = (sib == pane.dir->current_index());
+        if (sib < m_thumb_cache.size() && m_thumb_cache[sib])
+            e.image = *m_thumb_cache[sib];
+        return e;
+    };
+
+    if (thumb_model_overlaps(lo, hi)) {
+        while (m_thumb_window_lo < lo) {
+            m_thumb_model->erase(0);
+            ++m_thumb_window_lo;
         }
+        while (m_thumb_window_hi > hi) {
+            m_thumb_model->erase(m_thumb_model->row_count() - 1);
+            --m_thumb_window_hi;
+        }
+        while (m_thumb_window_lo > lo)
+            m_thumb_model->insert(0, make_entry(--m_thumb_window_lo));
+        while (m_thumb_window_hi < hi)
+            m_thumb_model->push_back(make_entry(m_thumb_window_hi++));
+    } else {
+        std::vector<ThumbEntry> entries;
+        if (pane.dir) {
+            entries.reserve(hi - lo);
+            for (std::size_t d = lo; d < hi; ++d)
+                entries.push_back(make_entry(d));
+        }
+        m_thumb_model = std::make_shared<slint::VectorModel<ThumbEntry>>(std::move(entries));
+        m_window->set_thumbnails(m_thumb_model);
     }
-    m_thumb_model = std::make_shared<slint::VectorModel<ThumbEntry>>(std::move(entries));
-    m_window->set_thumbnails(m_thumb_model);
     m_window->set_thumb_entries_offset(static_cast<int>(lo));
     m_window->set_thumb_entries_total(static_cast<int>(pane.visible.size()));
     m_thumb_window_lo   = lo;
@@ -4503,9 +4536,17 @@ void AppController::ensure_thumb_window_materialized(std::size_t want_lo, std::s
     if (m_thumb_model && m_thumb_model_total == pane.visible.size() && want_lo >= m_thumb_window_lo &&
         want_hi <= m_thumb_window_hi)
         return;
-    const auto total  = pane.visible.size();
-    const auto mat_lo = want_lo > kTHUMBSTRIP_MATERIALIZE_PAD ? want_lo - kTHUMBSTRIP_MATERIALIZE_PAD : 0;
-    const auto mat_hi = std::min(total, want_hi + kTHUMBSTRIP_MATERIALIZE_PAD);
+    const auto total = pane.visible.size();
+    auto mat_lo      = want_lo > kTHUMBSTRIP_MATERIALIZE_PAD ? want_lo - kTHUMBSTRIP_MATERIALIZE_PAD : 0;
+    auto mat_hi      = std::min(total, want_hi + kTHUMBSTRIP_MATERIALIZE_PAD);
+    if (thumb_model_overlaps(want_lo, want_hi)) {
+        // Scrolling: grow by a small step on the side being approached and only
+        // trim what is beyond the padding, so few entries are created at once.
+        const auto step_lo = want_lo > kTHUMBSTRIP_MATERIALIZE_STEP ? want_lo - kTHUMBSTRIP_MATERIALIZE_STEP : 0;
+        mat_lo             = want_lo < m_thumb_window_lo ? step_lo : std::max(m_thumb_window_lo, mat_lo);
+        mat_hi             = want_hi > m_thumb_window_hi ? std::min(total, want_hi + kTHUMBSTRIP_MATERIALIZE_STEP)
+                                                         : std::min(m_thumb_window_hi, mat_hi);
+    }
     rebuild_thumb_model(mat_lo, mat_hi);
 }
 
@@ -4589,17 +4630,36 @@ void AppController::on_thumbstrip_scrolled(float viewport_x, float viewport_w) {
     const auto pad    = kTHUMBSTRIP_PREFETCH;
     const auto win_lo = first > pad ? first - pad : 0;
     const auto win_hi = std::min(total, last + pad);
+
+    ensure_thumb_window_materialized(win_lo, win_hi);
+
+    const ThumbSubmitState next{pane.folder_gen, total, first, last, win_lo, win_hi};
+    if (m_thumb_submitted == next)
+        return;
+
     if (win_lo < win_hi)
         m_loader.set_thumb_window(pane.visible[win_lo], pane.visible[win_hi - 1] + 1);
     else
         m_loader.set_thumb_window(0, 0);
 
-    ensure_thumb_window_materialized(win_lo, win_hi);
     if (m_defer_startup_bg)
         return;
+
+    // Entries inside the previously handled window are already queued or cached.
+    const auto prev = m_thumb_submitted;
+    const bool same = prev && prev->folder_gen == next.folder_gen && prev->total == next.total;
+    auto submit_new = [&](std::size_t from, std::size_t to) {
+        if (!same) {
+            submit_display_range(from, to, kThumbPriorityAdjacent);
+            return;
+        }
+        submit_display_range(from, std::min(to, prev->win_lo), kThumbPriorityAdjacent);
+        submit_display_range(std::max(from, prev->win_hi), to, kThumbPriorityAdjacent);
+    };
     submit_display_range(first, last, kThumbPriorityVisible);
-    submit_display_range(win_lo, first, kThumbPriorityAdjacent);
-    submit_display_range(last, win_hi, kThumbPriorityAdjacent);
+    submit_new(win_lo, first);
+    submit_new(last, win_hi);
+    m_thumb_submitted = next;
 }
 
 void AppController::sync_thumb_window() {

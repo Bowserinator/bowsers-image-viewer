@@ -340,6 +340,8 @@ private:
     void teardown_thumbstrip();
     void refresh_thumbstrip(bool center = true, std::optional<std::size_t> prev_sibling = std::nullopt);
     void rebuild_thumb_model(std::size_t lo, std::size_t hi);
+    [[nodiscard]] bool thumb_model_overlaps(std::size_t lo, std::size_t hi) const;
+    void clear_loader(bool clear_main);
     void ensure_thumb_window_materialized(std::size_t want_lo, std::size_t want_hi);
     void materialize_default_thumb_window();
     [[nodiscard]] std::optional<std::size_t> thumb_row_of(std::size_t sibling) const;
@@ -400,6 +402,18 @@ private:
     std::size_t m_thumb_window_lo   = 0;
     std::size_t m_thumb_window_hi   = 0;
     std::size_t m_thumb_model_total = 0;
+
+    struct ThumbSubmitState {
+        std::uint64_t folder_gen = 0;
+        std::size_t total        = 0;
+        std::size_t first        = 0;
+        std::size_t last         = 0;
+        std::size_t win_lo       = 0;
+        std::size_t win_hi       = 0;
+        bool operator==(const ThumbSubmitState&) const = default;
+    };
+    // Range last handed to the loader; unset when nothing is known to be queued.
+    std::optional<ThumbSubmitState> m_thumb_submitted;
     std::vector<std::optional<slint::Image>> m_thumb_cache;
     std::list<std::size_t> m_thumb_lru;
     std::unordered_map<std::size_t, std::list<std::size_t>::iterator> m_thumb_lru_pos;

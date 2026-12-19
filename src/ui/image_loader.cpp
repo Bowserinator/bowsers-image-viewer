@@ -340,6 +340,7 @@ void ImageLoader::thumb_loop(std::stop_token stop) {
         }
         ThumbResult out;
         out.folder_gen = job->folder_gen;
+        out.index      = job->index;
         out.source_key = job->source_key;
         try {
             out.pixels = decode_thumbnail(job->source, kDEFAULT_THUMBNAIL_MAX_DIM);

@@ -44,6 +44,8 @@ struct PreloadResult {
 
 struct ThumbResult {
     std::uint64_t folder_gen = 0;
+    // Sibling index the thumbnail was requested for.
+    std::size_t index = 0;
     std::string source_key;
     std::optional<colors::RgbaBuffer> pixels;
 };

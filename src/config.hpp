@@ -165,7 +165,10 @@ inline constexpr int kNOTAN_MAX_TONE_PERCENT = 95;
 
 // ---- Thumbnails ----
 inline constexpr int kDEFAULT_THUMBNAIL_MAX_DIM = 128;
-inline constexpr std::size_t kTHUMB_CACHE_CAP   = 128;
+// Must stay above the number of thumbnails the strip materializes at once
+// (visible entries plus kTHUMBSTRIP_MATERIALIZE_PAD on each side), or scrolled
+// back entries are decoded again.
+inline constexpr std::size_t kTHUMB_CACHE_CAP   = 512;
 // Upper bound on background thumbnail decoder threads (ui/image_loader.cpp
 // uses half the hardware threads, at least 2). One slow file, such as a huge
 // PNG, must not hold up every thumbnail queued behind it.
@@ -188,6 +191,8 @@ inline constexpr int kBOX_MIN_REDUCTION = 4;
 // doesn't leave black tiles. Keep in step with thumbstrip padding math
 inline constexpr std::size_t kTHUMBSTRIP_PREFETCH = 8;
 inline constexpr std::size_t kTHUMBSTRIP_MATERIALIZE_PAD = 64;
+// Entries added past the edge each time the strip's model grows while scrolling.
+inline constexpr std::size_t kTHUMBSTRIP_MATERIALIZE_STEP = 16;
 
 inline constexpr int kSVG_RENDER_MIN_DIM = 512;
 inline constexpr int kSVG_RENDER_MAX_DIM = 9000;
