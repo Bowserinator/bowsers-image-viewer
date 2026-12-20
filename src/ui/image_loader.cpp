@@ -70,6 +70,8 @@ void ImageLoader::notify_ready() {
 std::uint64_t ImageLoader::request_main(std::size_t index, const ImageSource& src,
     std::uint64_t folder_gen, bool want_thumb, int pane_id, bool is_hot_reload) {
     std::lock_guard lk(m_mutex);
+    if (!main_load_active_locked())
+        m_main_active_since = std::chrono::steady_clock::now();
     const auto seq = ++m_last_main_seq;
     auto& latest   = m_main_cancel[pane_id];
     if (latest)
@@ -193,6 +195,10 @@ void ImageLoader::clear(bool clear_main) {
     m_thumb_win_hi = 0;
 }
 
+bool ImageLoader::main_load_active_locked() const noexcept {
+    return m_main_busy > 0 || !m_main_requests.empty();
+}
+
 std::vector<MainLoadResult> ImageLoader::take_main_results() {
     std::lock_guard lk(m_mutex);
     std::vector<MainLoadResult> out;
@@ -246,48 +252,81 @@ void ImageLoader::main_loop(std::stop_token stop) {
             m_main_requests.erase(it);
             ++m_main_busy;
         }
+        const auto key = source_key(req->source);
+        std::uint64_t thumb_version = 0;
+        if (req->want_thumb) {
+            std::lock_guard lk(m_mutex);
+            if (const auto v = m_thumb_versions.find(key); v != m_thumb_versions.end())
+                thumb_version = v->second;
+        }
         const auto is_cancelled = [&] { return req->cancelled->load(std::memory_order_relaxed); };
 
         std::optional<MainLoadResult> out;
+        std::shared_ptr<const colors::RgbaBuffer> thumb_source;
         if (!is_cancelled()) {
             out.emplace();
             out->seq           = req->seq;
             out->folder_gen    = req->folder_gen;
             out->index         = req->index;
-            out->source_key    = source_key(req->source);
+            out->source_key    = key;
             out->pane_id       = req->pane_id;
             out->is_hot_reload = req->is_hot_reload;
             try {
                 auto decoded = ImageDocument::load(req->source);
                 if (decoded) {
-                    if (req->want_thumb && !is_cancelled()) {
-                        try {
-                            out->thumb = channel::make_thumbnail(decoded->pixels());
-                        } catch (const std::exception& e) {
-                            butil::log.error("Thumbnail for '{}' threw: {}", display_name(req->source), e.what());
-                        }
-                    }
+                    if (req->want_thumb)
+                        thumb_source = decoded->pixels_shared();
                     out->doc = std::move(decoded);
                 } else {
                     butil::log.error("Async load failed for '{}'", display_name(req->source));
                 }
             } catch (const std::exception& e) {
                 out->doc.reset();
-                out->thumb.reset();
                 butil::log.error("Async load of '{}' threw: {}", display_name(req->source), e.what());
             }
             if (is_cancelled())
                 out.reset();
         }
         const bool deliver = out.has_value();
+        if (deliver) {
+            {
+                std::lock_guard lk(m_mutex);
+                m_main_done.push_back(std::move(*out));
+            }
+            notify_ready();
+        }
+
+        // The image is already on its way to the screen, so the thumbnail must not hold it up.
+        if (deliver && thumb_source && !is_cancelled()) {
+            ThumbResult thumb;
+            thumb.folder_gen = req->folder_gen;
+            thumb.index      = req->index;
+            thumb.source_key = key;
+            try {
+                thumb.pixels = channel::make_thumbnail(*thumb_source);
+            } catch (const std::exception& e) {
+                butil::log.error("Thumbnail for '{}' threw: {}", display_name(req->source), e.what());
+            }
+            thumb_source.reset();
+            if (thumb.pixels) {
+                {
+                    std::lock_guard lk(m_mutex);
+                    const auto v = m_thumb_versions.find(thumb.source_key);
+                    if ((v == m_thumb_versions.end() ? 0 : v->second) == thumb_version)
+                        m_thumb_done.push_back(std::move(thumb));
+                }
+                notify_ready();
+            }
+        }
+
+        bool wake_thumbs = false;
         {
             std::lock_guard lk(m_mutex);
             --m_main_busy;
-            if (deliver)
-                m_main_done.push_back(std::move(*out));
+            wake_thumbs = !main_load_active_locked() && !m_thumb_jobs.empty();
         }
-        if (deliver)
-            notify_ready();
+        if (wake_thumbs)
+            m_thumb_cv.notify_all();
     }
 }
 
@@ -328,7 +367,17 @@ void ImageLoader::thumb_loop(std::stop_token stop) {
         std::optional<ThumbJob> job;
         {
             std::unique_lock lk(m_mutex);
-            m_thumb_cv.wait(lk, [&] { return stop.stop_requested() || !m_thumb_jobs.empty(); });
+            for (;;) {
+                m_thumb_cv.wait(lk, [&] { return stop.stop_requested() || !m_thumb_jobs.empty(); });
+                if (stop.stop_requested())
+                    break;
+                const auto deadline = m_main_active_since + std::chrono::milliseconds(kTHUMB_YIELD_MAX_MS);
+                if (!main_load_active_locked() || std::chrono::steady_clock::now() >= deadline)
+                    break;
+                m_thumb_cv.wait_until(lk, deadline, [&] {
+                    return stop.stop_requested() || m_thumb_jobs.empty() || !main_load_active_locked();
+                });
+            }
             if (stop.stop_requested())
                 break;
             auto best = m_thumb_jobs.begin();

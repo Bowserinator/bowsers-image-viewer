@@ -283,6 +283,11 @@ export component AppWindow inherits Window {
     callback request-last();
     callback request-fit();
     callback request-zoom-100();
+    callback request-zoom-step(int /* +1 zoom in, -1 zoom out */);
+    callback request-reload();
+    callback request-pan(float /* dx */, float /* dy */);
+    callback request-copy-path();
+    callback request-focus-adjacent-pane(int /* -1 left, +1 right */);
     callback request-channel-changed(ChannelMode);
     callback request-thumb-clicked(int);
     callback request-folder-row-clicked(int);
@@ -405,6 +410,34 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if (event.text == Key.F11) { root.request-toggle-fullscreen(); return accept; }
+            if (event.text == Key.F5) { root.request-reload(); return accept; }
+            if (event.modifiers.control && event.modifiers.alt && event.text == Key.LeftArrow) { root.request-focus-adjacent-pane(-1); return accept; }
+            if (event.modifiers.control && event.modifiers.alt && event.text == Key.RightArrow) { root.request-focus-adjacent-pane(1); return accept; }
+            if (event.modifiers.control && event.modifiers.shift && (event.text == "c" || event.text == "C")) { root.request-copy-path(); return accept; }
+            if (event.modifiers.control && event.modifiers.shift && (event.text == "r" || event.text == "R")) { root.request-open-folder(); return accept; }
+            if (event.modifiers.control && event.modifiers.shift && (event.text == "d" || event.text == "D")) {
+                root.filter-favorites = !root.filter-favorites;
+                root.request-filter-favorites(root.filter-favorites);
+                return accept;
+            }
+            if (event.modifiers.control && !event.modifiers.shift && (event.text == "d" || event.text == "D")) { root.request-favorite(); return accept; }
+            if (event.modifiers.control && !event.modifiers.shift && (event.text == "b" || event.text == "B")) {
+                root.sidebar-visible = !root.sidebar-visible;
+                root.request-sidebar-toggled(root.sidebar-visible);
+                return accept;
+            }
+            if (event.modifiers.control && event.modifiers.shift && (event.text == "b" || event.text == "B")) {
+                root.thumbstrip-visible = !root.thumbstrip-visible;
+                root.request-thumbstrip-toggled(root.thumbstrip-visible);
+                return accept;
+            }
+            if (!event.modifiers.control && !event.modifiers.shift && (event.text == "s" || event.text == "S")) { root.request-toggle-slideshow(); return accept; }
+            if (!event.modifiers.control && !event.modifiers.shift && event.text == Key.PageUp && root.thumb-entries-total > 1) { root.request-prev(); return accept; }
+            if (!event.modifiers.control && !event.modifiers.shift && event.text == Key.PageDown && root.thumb-entries-total > 1) { root.request-next(); return accept; }
+            if (!root.fit-mode && !event.modifiers.control && !event.modifiers.shift && event.text == Key.UpArrow) { root.request-pan(0, -1); return accept; }
+            if (!root.fit-mode && !event.modifiers.control && !event.modifiers.shift && event.text == Key.DownArrow) { root.request-pan(0, 1); return accept; }
+            if (!root.fit-mode && !event.modifiers.control && event.modifiers.shift && event.text == Key.LeftArrow) { root.request-pan(-1, 0); return accept; }
+            if (!root.fit-mode && !event.modifiers.control && event.modifiers.shift && event.text == Key.RightArrow) { root.request-pan(1, 0); return accept; }
             if (!event.modifiers.control && !event.modifiers.shift && event.text == "f") {
                 root.request-toggle-fullscreen();
                 return accept;
@@ -442,6 +475,9 @@ export component AppWindow inherits Window {
             if (event.modifiers.control && !event.modifiers.shift && event.text == "f") { root.request-flip-horz(); return accept; }
             if (event.modifiers.control && event.modifiers.shift && (event.text == "f" || event.text == "F")) { root.request-flip-vert(); return accept; }
             if (event.modifiers.control && event.text == "0") { root.request-fit(); return accept; }
+            if (!event.modifiers.control && event.text == "0") { root.request-zoom-100(); return accept; }
+            if (event.text == "+" || event.text == "=") { root.request-zoom-step(1); return accept; }
+            if (event.text == "-" || event.text == "_") { root.request-zoom-step(-1); return accept; }
             if (event.modifiers.control && event.text == ",") { root.request-rotate-ccw(); return accept; }
             if (event.modifiers.control && event.text == ".") { root.request-rotate-cw(); return accept; }
             if (event.modifiers.shift && (event.text == "r" || event.text == "R")) { root.request-rotate-ccw(); return accept; }

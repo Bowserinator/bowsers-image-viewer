@@ -48,7 +48,7 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 
 ## Keyboard Shortcuts
 
-- `Left` / `Right` — previous / next image
+- `Left` / `Right` or `PageUp` / `PageDown` — previous / next image
 - `Home` / `End` — first / last image
 - `Ctrl+O` — open
 - `Ctrl+S` — save a copy as (converts format by extension, respects active edits and filters)
@@ -56,6 +56,15 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - `Ctrl+V` — paste an image from the clipboard into a new tab
 - `Ctrl+P` — print
 - `Esc` or `Ctrl+0` — fit to window
+- `0` — zoom to 100%
+- `+` / `-` (also `=`, `_`, `Ctrl+=`, `Ctrl+-`, numpad) — zoom in / out around the center of the view
+- `F5` — reload the current image from disk (even with hot reloading off)
+- `Up` / `Down`, `Shift+Left` / `Shift+Right` — pan when zoomed in
+- `s` — start / stop slideshow
+- `Ctrl+B` / `Ctrl+Shift+B` — toggle sidebar / thumbstrip
+- `Ctrl+D` / `Ctrl+Shift+D` — favorite / filter favorites
+- `Ctrl+Shift+C` — copy file path
+- `Ctrl+Shift+R` — reveal in file manager
 - `f` or `f11`  — fullscreen
 - `1` — RGB channel view
 - `2` — Luminance channel view
@@ -84,6 +93,7 @@ A simple image viewer built with **C++23** and **[Slint](https://slint.dev/)**
 - `Ctrl+1` … `Ctrl+8` — go to that tab; `Ctrl+9` — go to the last tab
 - `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` — move the current tab left / right
 - `Ctrl+\` — Split tab
+- `Ctrl+Alt+Left` / `Ctrl+Alt+Right` — focus left / right split
 
 ## Screenshots
 

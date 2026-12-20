@@ -188,6 +188,10 @@ private:
     void apply_pane_orientation(SplitPane& pane, int rotation, bool flip_h, bool flip_v, bool propagate = true);
     void set_fit_mode(bool fit);
     void zoom_100();
+    void zoom_step(int direction);
+    void pan_by(float dx, float dy);
+    void copy_current_path();
+    void focus_adjacent_pane(int direction);
     void set_panorama_mode(PanoramaMode mode);
     void on_panorama_dragged(int pane_id, float dx_px, float dy_px);
     void on_panorama_zoomed(int pane_id, float factor);
@@ -303,6 +307,7 @@ private:
     void set_only_images(bool enabled);
     void set_find_files_recursively(bool enabled);
     void set_hot_reload(bool enabled);
+    void reload_current_image();
     void set_load_art_files(bool enabled);
     void set_show_tabs(bool enabled);
     void set_sync_split_view(bool enabled);

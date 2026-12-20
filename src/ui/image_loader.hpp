@@ -3,6 +3,7 @@
 // Background decode, preload, and metadata worker pool for the UI thread.
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -32,7 +33,6 @@ struct MainLoadResult {
     int pane_id              = 0;
     bool is_hot_reload       = false;
     std::optional<ImageDocument> doc;
-    std::optional<colors::RgbaBuffer> thumb;
 };
 
 struct PreloadResult {
@@ -66,7 +66,9 @@ public:
 
     // Queues the main image for a pane. Any earlier request for the same pane
     // is cancelled, including one that is already decoding: its result is
-    // dropped and it no longer holds up this request.
+    // dropped and it no longer holds up this request. With `want_thumb`, the
+    // image's thumbnail follows as a separate thumb result once the image has
+    // been delivered. Thumbnail decoding yields to main loads for a short time.
     [[nodiscard]] std::uint64_t request_main(std::size_t index, const ImageSource& src,
         std::uint64_t folder_gen, bool want_thumb = true, int pane_id = 0, bool is_hot_reload = false);
 
@@ -129,6 +131,7 @@ private:
     void thumb_loop(std::stop_token stop);
     void meta_loop(std::stop_token stop);
     void notify_ready();
+    [[nodiscard]] bool main_load_active_locked() const noexcept;
 
     std::mutex m_mutex;
     std::condition_variable m_main_cv;
@@ -142,6 +145,8 @@ private:
     std::unordered_map<int, std::shared_ptr<std::atomic<bool>>> m_main_cancel;
     std::uint64_t m_last_main_seq = 0;
     std::size_t m_main_busy       = 0;
+    // When the current stretch of main loading began; only meaningful while one is active.
+    std::chrono::steady_clock::time_point m_main_active_since{};
 
     std::deque<PreloadJob> m_preload_jobs;
     std::set<std::string> m_pending_preloads;

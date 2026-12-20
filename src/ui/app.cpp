@@ -45,6 +45,8 @@ constexpr std::int32_t kThumbPriorityAdjacent = 5;
 constexpr std::int32_t kThumbPriorityVisible  = 10;
 constexpr float kMIN_PANE_FRACTION            = 0.15f;
 constexpr float kPANO_DRAG_SENSITIVITY        = 0.006f;
+constexpr float kKEY_ZOOM_FACTOR              = 1.25f;
+constexpr float kKEY_PAN_STEP                 = 80.0f;
 constexpr float kCURVE_VIEW_W                 = 210.0f;
 constexpr float kCURVE_VIEW_H                 = 164.0f;
 constexpr float kLEVELS_HIST_W                = 210.0f;
@@ -716,6 +718,11 @@ AppController::AppController(slint::ComponentHandle<AppWindow> window) : m_windo
     m_window->on_request_last([this] { go_last(); });
     m_window->on_request_fit([this] { set_fit_mode(true); });
     m_window->on_request_zoom_100([this] { zoom_100(); });
+    m_window->on_request_zoom_step([this](int direction) { zoom_step(direction); });
+    m_window->on_request_reload([this] { reload_current_image(); });
+    m_window->on_request_pan([this](float dx, float dy) { pan_by(dx, dy); });
+    m_window->on_request_copy_path([this] { copy_current_path(); });
+    m_window->on_request_focus_adjacent_pane([this](int direction) { focus_adjacent_pane(direction); });
     m_window->on_request_rotate_cw([this] {
         auto& p = focused_pane();
         apply_pane_orientation(p, (p.rotation + 90) % 360, p.flip_h, p.flip_v, true);
@@ -1612,6 +1619,13 @@ std::size_t AppController::sibling_at_display(const SplitPane& pane, std::size_t
 void AppController::clear_loader(bool clear_main) {
     m_loader.clear(clear_main);
     m_thumb_submitted.reset();
+    if (!clear_main)
+        return;
+    // Image loads of every pane are dropped, not just the focused one's.
+    for (auto& pane : m_panes) {
+        if (pane.ui.image_loading)
+            pane.reload_pending = true;
+    }
 }
 
 void AppController::rebuild_visible(SplitPane& pane) {
@@ -2576,6 +2590,72 @@ void AppController::zoom_100() {
     const float vy    = std::max(0.0f, (img_h - pane.viewport_h) / 2.0f);
     apply_pane_view(pane, false, 100.0f, vx, vy, true);
     m_window->window().request_redraw();
+}
+
+void AppController::zoom_step(int direction) {
+    auto& pane         = focused_pane();
+    const float factor = direction > 0 ? kKEY_ZOOM_FACTOR : 1.0f / kKEY_ZOOM_FACTOR;
+    if (pane.pano_cam.mode != PanoramaProjection::None) {
+        on_panorama_zoomed(pane.id, factor);
+        return;
+    }
+
+    const auto [w, h] = active_dimensions(pane);
+    if (pane.showing_empty || w <= 0 || h <= 0)
+        return;
+    const float img_w = static_cast<float>(w);
+    const float img_h = static_cast<float>(h);
+    const float vw    = pane.viewport_w;
+    const float vh    = pane.viewport_h;
+
+    const float old_zoom = pane.fit_mode ? std::min(vw / img_w, vh / img_h) * 100.0f : pane.zoom_percent;
+    const float new_zoom = std::clamp(old_zoom * factor, 1.0f, 5000.0f);
+    if (new_zoom == old_zoom || (direction > 0) != (new_zoom > old_zoom))
+        return;
+
+    // Zoom about the viewport center, like the mouse wheel does about the cursor.
+    const float old_vx = pane.fit_mode ? (img_w * old_zoom / 100.0f - vw) / 2.0f : pane.vp_x;
+    const float old_vy = pane.fit_mode ? (img_h * old_zoom / 100.0f - vh) / 2.0f : pane.vp_y;
+    const float k      = new_zoom / std::max(old_zoom, 0.001f);
+    const float new_vx = (old_vx + vw / 2.0f) * k - vw / 2.0f;
+    const float new_vy = (old_vy + vh / 2.0f) * k - vh / 2.0f;
+    apply_pane_view(pane, false, new_zoom, new_vx, new_vy, true);
+    m_window->window().request_redraw();
+}
+
+void AppController::pan_by(float dx, float dy) {
+    auto& pane = focused_pane();
+    if (pane.fit_mode || pane.showing_empty || pane.pano_cam.mode != PanoramaProjection::None)
+        return;
+    const float vx = pane.vp_x + dx * kKEY_PAN_STEP;
+    const float vy = pane.vp_y + dy * kKEY_PAN_STEP;
+    apply_pane_view(pane, false, pane.zoom_percent, vx, vy, true);
+    m_window->window().request_redraw();
+}
+
+void AppController::copy_current_path() {
+    const auto& pane = focused_pane();
+    if (!pane.doc)
+        return;
+    std::string text;
+    if (const auto* file = std::get_if<FileSource>(&pane.doc->source()))
+        text = path_to_utf8(file->path);
+    else if (const auto* entry = std::get_if<ArchiveSource>(&pane.doc->source()))
+        text = path_to_utf8(entry->archive_path) + "/" + entry->entry_name;
+    else
+        return;
+    clip::set_text(text);
+    m_toasts->show(to_std(m_window->global<Strings>().get_copied_path()), ToastKind::Info);
+}
+
+void AppController::focus_adjacent_pane(int direction) {
+    const auto index = pane_index_of(m_focused_pane_id);
+    if (!index)
+        return;
+    const auto target = static_cast<std::ptrdiff_t>(*index) + direction;
+    if (target < 0 || target >= static_cast<std::ptrdiff_t>(m_panes.size()))
+        return;
+    focus_pane(m_panes[static_cast<std::size_t>(target)].id);
 }
 
 void AppController::update_panorama_availability() {
@@ -3841,6 +3921,35 @@ void AppController::schedule_nearby_preloads(const SplitPane& pane) {
     }
 }
 
+void AppController::reload_current_image() {
+    auto& pane = focused_pane();
+    if (!pane.dir || pane.dir->siblings().empty() || pane.visible.empty() || pane.showing_empty ||
+        pane.current_file_deleted)
+        return;
+
+    const auto& src = pane.dir->current();
+    const auto key  = source_key(src);
+
+    if (thumbstrip_active()) {
+        std::vector<std::string> sibling_keys;
+        sibling_keys.reserve(pane.dir->siblings().size());
+        for (const auto& sibling : pane.dir->siblings())
+            sibling_keys.push_back(source_key(sibling));
+        update_thumb_cache_after_directory_change(pane, sibling_keys, key);
+    } else {
+        m_preload_cache.invalidate(key);
+    }
+
+    // A file that is gone takes the full load path so the failure is shown.
+    bool keep_view = true;
+    if (const auto* file = std::get_if<FileSource>(&src)) {
+        std::error_code ec;
+        keep_view = std::filesystem::exists(file->path, ec) && !ec;
+    }
+    pane.last_hot_reload_at = std::chrono::steady_clock::now();
+    refresh_current_image(pane, 0, keep_view);
+}
+
 void AppController::poll_hot_reload() {
     if (!m_hot_reload)
         return;
@@ -4027,9 +4136,6 @@ void AppController::apply_main_document(SplitPane& pane, MainLoadResult&& res) {
     pane.doc                 = std::move(res.doc);
     ++pane.doc_gen;
     pane.loaded_mtime = mtime_of_source(pane.doc->source());
-
-    if (res.thumb && pane.id == m_focused_pane_id && thumbstrip_active())
-        insert_thumb(res.index, to_slint_image(std::move(*res.thumb)));
 
     present_document(pane, /*preserve_view=*/res.is_hot_reload);
 

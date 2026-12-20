@@ -177,6 +177,9 @@ inline constexpr std::size_t kMAX_THUMB_WORKERS = 4;
 // half the hardware threads, at least 2). Switching images while one is still
 // decoding must not wait for that decode to finish.
 inline constexpr std::size_t kMAX_MAIN_WORKERS = 4;
+// Longest that thumbnail decoding stays paused for a main image load; past this
+// it runs alongside, so a slow load or rapid navigation cannot starve the strip.
+inline constexpr int kTHUMB_YIELD_MAX_MS = 2000;
 // When a decoded image is at least this many times larger than its thumbnail
 // on both axes, image/thumbnail.cpp shrinks it with one streaming area-average
 // pass instead of a general resample (much cheaper, same result at that ratio).
